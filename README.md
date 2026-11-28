@@ -381,6 +381,7 @@ and §12 for when to quarantine versus force-upgrade.
 | | |
 |---|---|
 | [docs/design.md](docs/design.md) | the **why**: invariants, architecture, threat model, decisions |
+| [docs/observability.md](docs/observability.md) | monitoring a host with Prometheus and Grafana: what Citadel exposes, placement rules |
 | [hack/vm/README.md](hack/vm/README.md) | creating and driving the development VM |
 | [images/pb-hardened/README.md](images/pb-hardened/README.md) | the PocketBase image: builds, adding a version, profiles |
 | [images/edge-caddy/README.md](images/edge-caddy/README.md) | the edge proxy image |

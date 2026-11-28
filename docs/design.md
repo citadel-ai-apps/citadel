@@ -1397,6 +1397,9 @@ locations, but keeps the findings themselves.
 
 ## 15. Observability
 
+Wiring a host into Prometheus and Grafana, and the network rules that stack must respect,
+is covered in [observability.md](observability.md).
+
 Logs never leave through tenant-controlled channels. The host collects stdout/stderr via
 the driver into `/srv/citadel/logs/<tenant>/`, rotates them and exposes them read-only in
 the portal.
