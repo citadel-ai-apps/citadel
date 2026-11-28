@@ -60,3 +60,48 @@ func TestDataPlaneFailsWithoutAFreshToken(t *testing.T) {
 		}
 	}
 }
+
+// The probe key rides on the control plane's own liveness and data-plane
+// checks only. Smoke requests stand in for the tenant's traffic, and the
+// tenant should see them in its logs.
+func TestProbeKeyOnlyOnPlatformProbes(t *testing.T) {
+
+	got := map[string]string{}
+	c := checkerFor(t, func(w http.ResponseWriter, r *http.Request) {
+
+		got[r.Method+" "+r.URL.Path] = r.Header.Get(ProbeHeader)
+		_, _ = w.Write([]byte(`{"token":"fresh"}`))
+	})
+	ctx := WithProbeKey(context.Background(), "k3y")
+	if err := c.Ping(ctx, "demo.apps.localhost"); err != nil {
+
+		t.Fatal(err)
+	}
+	if err := c.DataPlane(ctx, "demo.apps.localhost", "0.42.3", "signed"); err != nil {
+
+		t.Fatal(err)
+	}
+	if err := c.Expect(ctx, "demo.apps.localhost", http.MethodGet, "/api/smoke", http.StatusOK); err != nil {
+
+		t.Fatal(err)
+	}
+	if got["GET "+HealthPath] != "k3y" || got["POST "+RefreshPath] != "k3y" {
+
+		t.Errorf("probe key missing from platform probes: %v", got)
+	}
+	if got["GET /api/smoke"] != "" {
+
+		t.Errorf("smoke request carried the probe key: %v", got)
+	}
+
+	// No key in the context, no header.
+	got = map[string]string{}
+	if err := c.Ping(context.Background(), "demo.apps.localhost"); err != nil {
+
+		t.Fatal(err)
+	}
+	if v, ok := got["GET "+HealthPath]; !ok || v != "" {
+
+		t.Errorf("probe header sent without a key: %q", v)
+	}
+}

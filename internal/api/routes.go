@@ -461,7 +461,8 @@ func (s *Server) tenantStatus(w http.ResponseWriter, req *http.Request) {
 
 	// Per-tenant CPU and memory (§15). Best-effort: a stopped instance has no
 	// stats, and that is not an error worth failing the whole status call over.
-	if in.ObservedState == store.ObservedHealthy || in.ObservedState == store.ObservedStarting {
+	if in.ObservedState == store.ObservedHealthy || in.ObservedState == store.ObservedStarting ||
+		in.ObservedState == store.ObservedUnhealthy {
 
 		if st, err := s.drv.Stats(ctx, driver.Handle{TenantID: t.ID, Name: containerName(t)}); err == nil {
 

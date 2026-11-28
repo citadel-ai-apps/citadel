@@ -67,7 +67,9 @@
     <dl>
       <dt>disk</dt><dd>{{bytes .DiskUsed}} used, {{bytes .DiskFree}} free of {{.Tenant.DiskMiB}} MiB</dd>
       {{if .Stats}}<dt>cpu</dt><dd>{{printf "%.1f" .Stats.CPUPercent}}%</dd>
-      <dt>memory</dt><dd>{{bytes .Stats.MemBytes}} of {{bytes .Stats.MemLimit}}</dd>{{end}}
+      <dt>memory</dt><dd>{{bytes .Stats.MemBytes}} of {{bytes .Stats.MemLimit}}</dd>
+      {{if .Stats.CgroupOK}}<dt>memory limit hits</dt><dd>{{.Stats.MemMaxEvents}}</dd>
+      <dt>disk read / written</dt><dd>{{bytes .Stats.ReadBytes}} / {{bytes .Stats.WriteBytes}}</dd>{{end}}{{end}}
       <dt>last health</dt><dd>{{if .Instance.LastHealthAt}}{{ago .Instance.LastHealthAt}}{{else}}—{{end}}</dd>
       <dt>restarts</dt><dd>{{.Instance.RestartCount}}</dd>
       {{if .Instance.LastError}}<dt>last error</dt><dd class="err">{{.Instance.LastError}}</dd>{{end}}

@@ -62,6 +62,7 @@ const (
 	ActionUnbackedRule        = "netpolicy.rule.unbacked"
 	ActionDigestDrift         = "instance.digest_drift.detected"
 	ActionPostureDrift        = "instance.posture_drift.detected"
+	ActionThrashing           = "instance.thrashing.detected"
 	ActionRestartAttempted    = "instance.restart.attempted"
 	ActionMarkedFailed        = "instance.marked_failed"
 	ActionRoutePublished      = "proxy.route.published"

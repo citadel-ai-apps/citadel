@@ -75,6 +75,10 @@ const (
 	// container may have (INV-12, INV-15). Repaired by recreating it, and
 	// reported as security drift because nothing the platform does produces it.
 	DriftPosture = "posture"
+	// DriftThrashing is a tenant stuck at its memory limit and re-reading its
+	// data from disk: its data no longer fits its memory. Not repaired: the
+	// fix is a resize or a smaller database, which is the owner's call.
+	DriftThrashing = "thrashing"
 )
 
 // Drift is one divergence between intent and the host.

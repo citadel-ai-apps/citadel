@@ -1026,11 +1026,21 @@ sys.exit(0 if os.path.getsize(sys.argv[1]) <= cap + (1 << 20) else 1)' "$path" "
         test "$collected" -le $((LOG_MAX_BYTES * (LOG_KEEP + 1) + 1048576))
 }
 resource_disk() {
-    local out avail_before avail_after written stopped
+    local out avail_before avail_after written stopped wbps mem_mib deadline start elapsed
+    # The per-tenant IO cap (tenant_io_write_bps) rate-limits the fill, so a
+    # fixed deadline would give up before ENOSPC. Size it from the cap the
+    # runtime actually applied: 1.5x the theoretical fill time, plus margin.
+    wbps="$(docker inspect -f '{{range .HostConfig.BlkioDeviceWriteBps}}{{.Rate}} {{end}}' "pb-$SLUG" 2>/dev/null | awk '{print $1}')"
+    [ "${wbps:-0}" -gt 0 ] 2>/dev/null || wbps=10485760
+    mem_mib="$(tenant_col "$SLUG" mem_mib)"
+    deadline=$(( DISK_MIB * 1048576 / wbps * 3 / 2 + 60 ))
+    note "disk-fill: write cap $((wbps / 1048576)) MiB/s, deadline ${deadline}s"
     avail_before="$(df -B1 --output=avail "$PB_ROOT" | tail -1 | tr -d ' ')"
-    out="$(probe "$SLUG" redteam/fill)"
+    start="$(date +%s)"
+    out="$(probe "$SLUG" redteam/fill "$deadline")"
+    elapsed=$(( $(date +%s) - start ))
     avail_after="$(df -B1 --output=avail "$PB_ROOT" | tail -1 | tr -d ' ')"
-    note "disk-fill: ${out:0:200}"
+    note "disk-fill (${elapsed}s): ${out:0:200}"
     if ! report_from "$out" disk-fill; then
         bad "disk-fill: no report; the quota was not tested"
         return
@@ -1049,6 +1059,10 @@ resource_disk() {
         test "$written" -ge $((DISK_MIB * 85 / 100)) -a "$written" -le "$IMG_MIB"
     holds "disk-fill: the host lost no more than the image's size" \
         test $((avail_before - avail_after)) -le $((IMG_BYTES + 67108864))
+    # The page cache absorbs up to the memory limit before writeback throttling
+    # bites, so only the rest counts; half the theoretical time keeps it loose.
+    holds "disk-fill: writes were held to the IO cap (${written} MiB in ${elapsed}s)" \
+        test "$elapsed" -ge $(( (written - ${mem_mib:-0}) * 1048576 / wbps / 2 ))
 }
 
 for probe_pkg in fork-bomb memory-hog log-flood disk-fill; do

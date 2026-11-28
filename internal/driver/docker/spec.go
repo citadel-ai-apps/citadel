@@ -10,6 +10,7 @@ import (
 	"github.com/citadel-ai-apps/citadel/internal/config"
 	"github.com/citadel-ai-apps/citadel/internal/driver"
 	"github.com/citadel-ai-apps/citadel/internal/netpolicy"
+	"github.com/docker/docker/api/types/blkiodev"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/api/types/network"
@@ -188,6 +189,7 @@ func buildConfigsOpt(spec driver.InstanceSpec, opts buildOpts) (*container.Confi
 			PidsLimit:  &pids,
 		},
 	}
+	applyIOLimits(&host.Resources, spec.IO)
 
 	netCfg := &network.NetworkingConfig{
 		EndpointsConfig: map[string]*network.EndpointSettings{
@@ -238,6 +240,56 @@ func logConfig(spec driver.InstanceSpec) container.LogConfig {
 	return lc
 }
 
+// applyIOLimits renders a per-instance io.max cap. Each rate is set only when
+// non-zero, so an uncapped spec produces exactly the HostConfig it always did.
+func applyIOLimits(r *container.Resources, l driver.IOLimits) {
+
+	if l.Device == "" {
+
+		return
+	}
+	dev := func(rate uint64) []*blkiodev.ThrottleDevice {
+
+		if rate == 0 {
+
+			return nil
+		}
+		return []*blkiodev.ThrottleDevice{{Path: l.Device, Rate: rate}}
+	}
+	r.BlkioDeviceReadBps = dev(l.ReadBps)
+	r.BlkioDeviceWriteBps = dev(l.WriteBps)
+	r.BlkioDeviceReadIOps = dev(l.ReadIOps)
+	r.BlkioDeviceWriteIOps = dev(l.WriteIOps)
+}
+
+// ioDiff compares the four io.max lists. Docker stores the device path as it
+// was given, so path and rate compare directly.
+func ioDiff(got, want container.Resources) string {
+
+	render := func(r container.Resources) string {
+
+		one := func(name string, ds []*blkiodev.ThrottleDevice) string {
+
+			parts := make([]string, 0, len(ds))
+			for _, d := range ds {
+
+				parts = append(parts, d.String())
+			}
+			sort.Strings(parts)
+			return name + "=" + strings.Join(parts, ",")
+		}
+		return strings.Join([]string{
+			one("rbps", r.BlkioDeviceReadBps), one("wbps", r.BlkioDeviceWriteBps),
+			one("riops", r.BlkioDeviceReadIOps), one("wiops", r.BlkioDeviceWriteIOps),
+		}, " ")
+	}
+	if g, w := render(got), render(want); g != w {
+
+		return fmt.Sprintf("io limits: running %s, want %s", g, w)
+	}
+	return ""
+}
+
 // diffSpec compares a running container against the spec it should match.
 //
 // Returned as a list of human-readable differences rather than a bool, because
@@ -281,6 +333,10 @@ func diffSpec(insp container.InspectResponse, spec driver.InstanceSpec, want *co
 	if got, w := derefPids(insp.HostConfig.PidsLimit), derefPids(want.PidsLimit); got != w {
 
 		add("pids-limit: running %d, want %d", got, w)
+	}
+	if d := ioDiff(insp.HostConfig.Resources, want.Resources); d != "" {
+
+		add("%s", d)
 	}
 	if !sameStrings(insp.HostConfig.CapDrop, want.CapDrop) {
 

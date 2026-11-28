@@ -485,7 +485,8 @@ func (s *Server) tenantPage(w http.ResponseWriter, req *http.Request) {
 
 			v.DiskUsed, v.DiskFree = used, avail
 		}
-		if v.Instance.ObservedState == store.ObservedHealthy || v.Instance.ObservedState == store.ObservedStarting {
+		if v.Instance.ObservedState == store.ObservedHealthy || v.Instance.ObservedState == store.ObservedStarting ||
+			v.Instance.ObservedState == store.ObservedUnhealthy {
 
 			if st, err := s.drv.Stats(ctx, driver.Handle{TenantID: t.ID, Name: config.ContainerName(t.Slug)}); err == nil {
 

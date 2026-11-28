@@ -113,6 +113,28 @@ type Config struct {
 	ReconcileInterval Duration `json:"reconcile_interval"`
 	// HealthTimeout bounds the wait for a tenant to become healthy.
 	HealthTimeout Duration `json:"health_timeout"`
+	// HealthInterval is how often a HEALTHY tenant's /api/health is probed.
+	// A tenant that is starting or unhealthy is probed on every tick. Not on
+	// the tick itself: every probe is a request the tenant's PocketBase may
+	// write to its own _logs, and at 5 s that alone filled a 128 MiB runsc
+	// tenant's memory.
+	HealthInterval Duration `json:"health_interval"`
+	// DataPlaneInterval is how often a HEALTHY tenant gets the superuser
+	// auth-refresh check (INV-4). Starting or unhealthy tenants get it on every
+	// tick.
+	DataPlaneInterval Duration `json:"dataplane_interval"`
+
+	// Per-tenant block-IO caps on the tenant's pb_data loop device (io.max).
+	// The host's disk is shared: without a cap, one tenant thrashing its page
+	// cache saturates it and starves the edge, the control plane and every
+	// other tenant. 0 means uncapped.
+	TenantIOReadBps   uint64 `json:"tenant_io_read_bps"`
+	TenantIOWriteBps  uint64 `json:"tenant_io_write_bps"`
+	TenantIOReadIOps  uint64 `json:"tenant_io_read_iops"`
+	TenantIOWriteIOps uint64 `json:"tenant_io_write_iops"`
+	// ThrashWindow is how long a tenant must stay at its memory limit while
+	// doing heavy reads before it is reported as thrashing.
+	ThrashWindow Duration `json:"thrash_window"`
 	// AttestInterval is how often every tenant is attested from the host
 	// (§14.5). Not on the 5-second tick: an attestation reads two proxies and
 	// the Docker daemon per tenant, and an incident is caught within a tick by
@@ -288,6 +310,16 @@ func Default() Config {
 		PidsLimit:         128,
 		ReconcileInterval: Duration(5 * time.Second),
 		HealthTimeout:     Duration(60 * time.Second),
+		HealthInterval:    Duration(60 * time.Second),
+		DataPlaneInterval: Duration(10 * time.Minute),
+		// A small cloud boot volume tops out near 50 MB/s; 10 MiB/s per
+		// tenant leaves the host and its neighbours most of it even with two
+		// tenants misbehaving at once.
+		TenantIOReadBps:   10 << 20,
+		TenantIOWriteBps:  10 << 20,
+		TenantIOReadIOps:  500,
+		TenantIOWriteIOps: 500,
+		ThrashWindow:      Duration(3 * time.Minute),
 		AttestInterval:    Duration(6 * time.Hour),
 		AnchorInterval:    Duration(time.Hour),
 
@@ -487,6 +519,14 @@ func (c Config) Validate() error {
 	if c.ReconcileInterval.D() <= 0 {
 
 		return fmt.Errorf("reconcile_interval must be positive")
+	}
+	if c.HealthInterval.D() < c.ReconcileInterval.D() || c.DataPlaneInterval.D() < c.ReconcileInterval.D() {
+
+		return fmt.Errorf("health_interval and dataplane_interval must be at least reconcile_interval")
+	}
+	if c.ThrashWindow.D() <= 0 {
+
+		return fmt.Errorf("thrash_window must be positive")
 	}
 	if c.AttestInterval.D() <= 0 || c.AnchorInterval.D() <= 0 {
 

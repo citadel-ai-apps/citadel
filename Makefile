@@ -121,7 +121,7 @@ edge-image: builder
 # default probe_image from digests.txt for the host's architecture.
 PROBE_DIR     := images/rehearse-probe
 PROBE_DIGESTS := $(PROBE_DIR)/digests.txt
-PROBE_REV     ?= 3
+PROBE_REV     ?= 4
 
 probe-image: builder
 	$(call repro_build,$(REGISTRY)/rehearse-probe,r$(PROBE_REV),$(PROBE_DIR)/Containerfile,.,,$(PROBE_DIGESTS),r$(PROBE_REV))

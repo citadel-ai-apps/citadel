@@ -47,7 +47,7 @@ the invariant.
 | **INV-2** | **The PocketBase binary is never modified and never supplied by the tenant.** The image, entrypoint and flags are platform-owned. A runtime version's digest comes only from a platform digests file: `runtime-version add` accepts only an entry in `images/pb-hardened/digests.txt`, the platform's own build, and `controlplaned --seed-digests <file>` registers the entries of a file the operator names at start-up that match the configured arch and hardening rev. | "Hardened PocketBase" means a hardened *environment*, not a patched binary. |
 | **INV-3** | **Exactly one PocketBase process may ever have a given `pb_data` open.** The instance lock serialises every control-plane operation on a tenant; within it, the single container name, destroy-before-ensure, and one-shots that are removed before the lock is released (and swept at start-up) keep a second process off the data. | SQLite is single-writer. Two processes corrupt it. |
 | **INV-4** | **PocketBase version upgrades are one-way.** Rollback is *restore from snapshot*, never *swap the image tag back*: an operator stops the tenant, pins its runtime to the snapshot's version (`pin-runtime`), restores, then starts it. A forced restore across versions leaves the instance stopped. | A newer binary migrates `pb_data` irreversibly, and the failure is **silent**: an old binary on migrated data can serve `/api/health` OK with a broken data plane. Nothing at runtime catches it, so the snapshot-only rollback and the `backup.pb_version` restore check are absolute. |
-| **INV-5** | **The control plane never manages an instance through that instance's PocketBase API.** Management is process-level and filesystem-level only. The only calls to an instance are verification: the manifest's health path (`/api/health` by default), the read-only superuser `auth-refresh` data-plane check, and the release manifest's own smoke requests, which the tenant declares and which may use any method, writes included. | The tenant is superuser of their own instance and can delete any account the platform creates. |
+| **INV-5** | **The control plane never manages an instance through that instance's PocketBase API.** Management is process-level and filesystem-level only. The only calls to an instance are verification: the manifest's health path (`/api/health` by default), the read-only superuser `auth-refresh` data-plane check, and the release manifest's own smoke requests, which the tenant declares and which may use any method, writes included. The platform's own probes carry a per-tenant `X-Citadel-Probe` key that a platform-owned hook (`pb_hooks/_citadel_probe.pb.js`, written into every release) uses to keep their success lines out of the tenant's `_logs`. It changes no setting (§8.3). | The tenant is superuser of their own instance and can delete any account the platform creates. |
 | **INV-6** | **Two independent version axes: runtime version and app release. Never move both in one operation.** | If both change and it breaks, nobody knows which did it. Rollback paths differ (§12). |
 | **INV-7** | **Egress is denied by default.** The default is an `internal: true` network with no outbound path, and no platform network has IPv6. Cloud metadata (`169.254.0.0/16`, `fd00:ec2::254`) is blocked unconditionally and never allowlistable, in `iptables` and — wherever Docker manages a v6 `DOCKER-USER` chain — `ip6tables`. A deny that cannot be written at start-up stops the control plane; on a later tick the platform pass fails, is logged, and the tick is skipped. | SSRF from a hook to instance metadata is the most likely credential-leak path. |
 | **INV-8** | **Routing is by subdomain, never by path prefix.** | PocketBase assumes it is at root: admin UI at `/_/`, API at `/api/`, assets at `/`. |
@@ -76,8 +76,8 @@ holding. A change that moves one of these moves the row with it.
 | INV-1 | `config.Validate` (runsc only); `docker.buildConfigs`; one-shot and rehearsal use the tenant spec's runtime | `controlplaned` start-up host facts; red-team `escape-battery` |
 | INV-2 | image ENTRYPOINT; `buildConfigs` sets no entrypoint, digest-only image refs; `addRuntimeVersion` accepts only a `digests.txt` entry; `seedDigests` reads only the operator's `--seed-digests` file | `diffSpec` image check |
 | INV-3 | `hostfs.Lock`; Destroy before Ensure in every start path; one-shot removed with an uncancellable context; `Recover` sweeps one-shots | `hostfs` lock tests (`TestLockIsExclusiveAndReleases`); nothing checks one-shot removal |
-| INV-4 | `ErrDowngrade`; `backup.Restore` pb_version guard; forced restore leaves the instance stopped; failed rollback stops and quarantines; `PinRuntime` | `DriftUpgradeStuck`; digest guard |
-| INV-5 | no management client exists; `health` makes only verification calls (health path, `auth-refresh`, the tenant's own smoke set) | — |
+| INV-4 | `ErrDowngrade`; `backup.Restore` pb_version guard; forced restore leaves the instance stopped; failed rollback stops and quarantines; `PinRuntime`; a container with a new start time gets the data-plane check before Ping alone can keep it healthy (`probeTimes.forContainer`) | `DriftUpgradeStuck`; digest guard; `TestProbeHistoryDoesNotSurviveARecreate` |
+| INV-5 | no management client exists; `health` makes only verification calls (health path, `auth-refresh`, the tenant's own smoke set); the probe key rides only on the first two (`health.WithProbeKey`), and the probe hook is a file, not an API call | `TestProbeKeyOnlyOnPlatformProbes` |
 | INV-6 | process-local claim + `upgrade_job` row + instance lock; digest guard on deploy | `claim_test.go` |
 | INV-7 | `internal: true` networks with IPv6 off; `DeniedRanges`/`DeniedRangesV6`; Squid `v2p_blocked_dst` | netprobe 01–04, 08, 11 |
 | INV-8 | `proxyctl` host matchers only | acceptance `controlplane.sh` (every request by `Host`) |
@@ -209,12 +209,15 @@ cross-tenant breach. Two mitigations:
 --memory               256m
 --memory-swap          256m               # equal to --memory => swap disabled
 --cpus                 1.0
+--device-read-bps      <pb_data loop dev>:10mb   # also write-bps, read/write-iops 500 (io.max):
+--device-write-bps     <pb_data loop dev>:10mb   # one tenant must not saturate the shared disk
 --restart              no                 # the reconciler owns restarts, not Docker
 --log-opt              max-size=<log_max_bytes>,max-file=2   # stdout is a write path onto the host
 --runtime              runsc
 -v /srv/.../data:/pb/pb_data:rw
 -v /srv/.../app:/pb/app:ro
 -e PB_ENCRYPTION_KEY=<per-tenant>
+-e CITADEL_PROBE_KEY=<HMAC of the encryption key>   # read by the platform probe hook (§8.3)
 -e GOMEMLIMIT=<below --memory>             # a soft GC limit under the cgroup's hard one
 -e HTTP_PROXY, HTTPS_PROXY, NO_PROXY       # and lowercase; ergonomics only (INV-14)
 ```
@@ -223,6 +226,13 @@ cross-tenant breach. Two mitigations:
 and no visibility to the control plane, so restarts belong to the reconciler (§8.3).
 
 Default sizing: **1 CPU, 256 MiB, 2 GiB disk** per tenant.
+
+The IO caps (`tenant_io_read_bps`, `tenant_io_write_bps`, `tenant_io_read_iops`,
+`tenant_io_write_iops`; 0 = uncapped) sit on the tenant's own loop device, so they bound
+exactly that tenant's `pb_data` traffic under runc and runsc alike. Under runsc the
+sandbox's page cache of `pb_data` is charged to the container's memory, so a database that
+outgrows the memory limit is re-read from disk continuously. Uncapped, that saturated a
+50 MB/s volume and took down the edge, the control plane and every other tenant.
 
 ---
 
@@ -363,7 +373,9 @@ security boundary (INV-1).
     attestations/<tenant-id>/      # signed access attestations, <timestamp>-<id>.json (§14.5)
     evidence/                      # e.g. a hand-edited egress allowlist, kept before regeneration
   artifacts/
-    <sha256>/                      # content-addressed, immutable, unpacked releases
+    <sha256>/                      # content-addressed, immutable, unpacked releases; the one
+                                   # exception is pb_hooks/_citadel_probe.pb.js, platform-owned,
+                                   # outside the digest, refreshed in place (§8.3)
     <sha256>.zip                   # original upload, kept for audit
   tenants/
     <tenant-id>/
@@ -491,7 +503,25 @@ Rules:
   delete, which it could not do once the tick owns the teardown.
 - **Grant expiry is enforced here and nowhere else.** There is no cleanup cron: an expired
   grant simply stops being an input.
-- **Restart backoff** is 1s, 5s, 30s and 2m, then `failed`. No restart storms.
+- **Restart backoff** is 1s, 5s, 30s and 2m, then `failed`. No restart storms. A tenant
+  reported as **thrashing** is the exception: its failing probes do not advance the ladder,
+  and it is never marked `failed`. It keeps retrying at the 2m rung, because a restart cannot
+  fix data that no longer fits its memory limit, and an owner's resize can.
+- **Probes are not every tick for a healthy tenant.** A tenant that is starting, unhealthy,
+  just recreated or not yet seen by this process gets `/api/health` and the data-plane check
+  every tick. A healthy one gets `/api/health` every `health_interval` (60s) and the data-plane
+  check every `dataplane_interval` (10m). Every probe is a request the tenant's PocketBase may
+  log: at 5s, platform probes were 99.99% of a tenant's `_logs` and filled its memory.
+  Probes also carry `X-Citadel-Probe: <per-tenant key>`. The platform hook
+  `pb_hooks/_citadel_probe.pb.js` is written into every staged release, kept out of the
+  release digest, and rejected in uploaded packages. For a request with the right key it sets
+  PocketBase's skip-success-log flag, so a successful probe leaves no row and a failed one
+  still does. The hook is a no-op before PocketBase 0.23. Smoke requests never carry the key.
+- **Thrash detection.** Every 30s the reconciler samples the container's cgroup:
+  `memory.events max`, `io.stat`, and `memory.pressure`. A tenant that keeps hitting
+  `memory.max` while reading at ≥80% of its read cap, or with `full avg10` ≥ 20%, for
+  `thrash_window` (3m) is raised as `thrashing` drift and audited as
+  `instance.thrashing.detected`.
 - **Docker resolves a bind source at create time.** The driver records the data device in a
   `v2p.data-device` label and recreates on mismatch, because a container started before its
   loopback mount serves an empty `pb_data`. For the same reason, a deploy recreates the
@@ -1371,8 +1401,8 @@ Logs never leave through tenant-controlled channels. The host collects stdout/st
 the driver into `/srv/citadel/logs/<tenant>/`, rotates them and exposes them read-only in
 the portal.
 
-Per-tenant metrics in the portal: disk use, CPU, memory, last health result, restarts and
-**egress denials**. Request rate, p95 latency, uptime and last request are not collected yet
+Per-tenant metrics in the portal: disk use, CPU, memory, memory-limit hits, block IO,
+last health result, restarts and **egress denials**. Request rate, p95 latency, uptime and last request are not collected yet
 (§16); `instance.last_request_at` exists but nothing writes it.
 
 The **fleet view** (`GET /api/v1/admin/fleet`, operators only) leads with the list below.
@@ -1395,7 +1425,8 @@ failed rehearsals and backup age.
 **Alerts** are entries in the fleet view's drift list today, with no paging (§16). The kinds
 (`internal/reconcile/drift.go`):
 
-- runtime and posture: `digest`, `posture`;
+- runtime and posture: `digest`, `posture`, `thrashing` (a tenant whose data no longer fits
+  its memory limit, §8.3);
 - network: `missing_rule`, `rule_order`, `missing_route`, `rate_limit`, `egress_acl`;
 - data and upgrades: `backup_failed`, `upgrade_rollback`, `upgrade_stuck`,
   `rehearsal_residue`, `orphan_dir`;

@@ -147,6 +147,12 @@ func TestEveryValidationRuleReturnsItsOwnError(t *testing.T) {
 			names:   "README.md",
 		},
 		{
+			name:    "the reserved platform hook",
+			entries: append(goodPackage(), entry{name: "pb_hooks/_citadel_probe.pb.js", body: "x"}),
+			want:    pkgvalidate.ErrForeignPath,
+			names:   "_citadel_probe.pb.js",
+		},
+		{
 			name:    "parent traversal",
 			entries: append(goodPackage(), entry{name: "../escape.js", body: "x"}),
 			want:    pkgvalidate.ErrTraversal,

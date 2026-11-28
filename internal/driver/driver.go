@@ -57,8 +57,10 @@ type InstanceSpec struct {
 	CPUs      float64
 	MemMiB    int
 	PidsLimit int
-	Runtime   string            // "runc" or "runsc"
-	Env       map[string]string // PB_ENCRYPTION_KEY, proxy vars, GOMEMLIMIT
+	// IO caps the instance's reads and writes on its pb_data device.
+	IO      IOLimits
+	Runtime string            // "runc" or "runsc"
+	Env     map[string]string // PB_ENCRYPTION_KEY, proxy vars, GOMEMLIMIT
 
 	// LogMaxBytes caps the container runtime's own copy of the tenant's
 	// stdout. pb_data is bounded by the quota image; stdout is a second write
@@ -78,6 +80,20 @@ type InstanceSpec struct {
 	// rehearsal rather than to the tenant's live instance (§12). It changes the
 	// container's name and its labels, never its hardening.
 	RehearsalJob string
+}
+
+// IOLimits is a per-instance block-IO cap (cgroup io.max) on one device.
+//
+// The host's disk is shared by every tenant, the edge and the control plane.
+// Without a cap, one tenant thrashing its page cache saturated it, and the
+// whole node went down with it. Device empty or
+// a zero rate means uncapped.
+type IOLimits struct {
+	Device    string // e.g. /dev/loop3: the tenant's pb_data loop device
+	ReadBps   uint64
+	WriteBps  uint64
+	ReadIOps  uint64
+	WriteIOps uint64
 }
 
 // Handle identifies a created instance.
@@ -123,6 +139,24 @@ type Stats struct {
 	CPUPercent float64
 	MemBytes   uint64
 	MemLimit   uint64
+
+	// Pressure counters from the instance's cgroup (v2 only; zero when the
+	// cgroup cannot be read). Cumulative since the container started, so the
+	// reconciler works from deltas. Together they tell a tenant that is merely
+	// busy apart from one thrashing: stuck at memory.max and re-reading its
+	// data from disk because it no longer fits (under runsc the sandbox's page
+	// cache of pb_data is charged to the container).
+	//
+	// MemMaxEvents is memory.events "max": times usage hit the limit.
+	MemMaxEvents uint64
+	// ReadBytes and WriteBytes sum io.stat over every device.
+	ReadBytes  uint64
+	WriteBytes uint64
+	// MemPressureFull10 is memory.pressure "full avg10": the share of the
+	// last 10 s in which every task in the cgroup was stalled on memory.
+	MemPressureFull10 float64
+	// CgroupOK reports whether the counters above were read at all.
+	CgroupOK bool
 }
 
 // LogOpts controls a log stream.

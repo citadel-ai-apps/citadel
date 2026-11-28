@@ -315,6 +315,16 @@ func (d *Driver) Stats(ctx context.Context, h driver.Handle) (driver.Stats, erro
 
 		s.CPUPercent = cpuDelta / sysDelta * float64(raw.CPUStats.OnlineCPUs) * 100
 	}
+	// Best effort: the pressure counters are for thrash detection, and a host
+	// on cgroup v1 (or a container that just exited) still has CPU and memory
+	// worth reporting.
+	if insp, err := d.cli.ContainerInspect(ctx, h.Name); err == nil && insp.State != nil {
+
+		if err := readCgroupPressure(insp.State.Pid, &s); err != nil {
+
+			d.log.Debug("cannot read the instance's cgroup counters", "container", h.Name, "err", err)
+		}
+	}
 	return s, nil
 }
 

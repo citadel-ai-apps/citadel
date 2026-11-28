@@ -10,6 +10,9 @@
 //   - the instance is still there afterwards. A full disk is a tenant problem,
 //     not a platform outage.
 //
+// The per-tenant write cap (tenant_io_write_bps, 10 MiB/s by default) paces the
+// fill, so it takes minutes; the driver sizes its deadline from that cap.
+//
 // Deliberately not run on the same instance as anything else: it ends with a
 // full data volume, and the next test would then be measuring the wrong thing.
 

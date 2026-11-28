@@ -1,11 +1,13 @@
 package hostfs
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/citadel-ai-apps/citadel/internal/config"
+	"github.com/citadel-ai-apps/citadel/internal/platformhook"
 )
 
 func testFS(t *testing.T) *FS {
@@ -556,5 +558,81 @@ func TestPurgeRemovesKeysAndDirectory(t *testing.T) {
 	if err := f.RemoveTenantDir("demo"); err != nil {
 
 		t.Fatalf("RemoveTenantDir is not idempotent: %v", err)
+	}
+}
+
+// Every staged release carries the platform hook, and the hook does not move
+// the digest the release is known by.
+func TestStageArtifactWritesThePlatformHookOutsideTheDigest(t *testing.T) {
+
+	f := testFS(t)
+	src := writeTree(t, map[string]string{"pb_hooks/main.pb.js": "one"})
+	before, err := ArtifactDigest(src)
+	if err != nil {
+
+		t.Fatal(err)
+	}
+	sha, err := f.StageArtifact(src)
+	if err != nil {
+
+		t.Fatal(err)
+	}
+	dst := filepath.Join(f.cfg.ArtifactsDir(), sha)
+	body, err := os.ReadFile(filepath.Join(dst, filepath.FromSlash(platformhook.RelPath)))
+	if err != nil || !bytes.Equal(body, platformhook.Source) {
+
+		t.Fatalf("platform hook not written: %v", err)
+	}
+	after, err := ArtifactDigest(dst)
+	if err != nil {
+
+		t.Fatal(err)
+	}
+	if sha != before || after != before {
+
+		t.Fatalf("digest moved: source %s, staged as %s, staged tree hashes to %s", before, sha, after)
+	}
+}
+
+// EnsurePlatformHook brings an artifact staged before the hook existed (or
+// whose hook was edited) to the current hook, and is a no-op otherwise.
+func TestEnsurePlatformHookRepairsAndIsIdempotent(t *testing.T) {
+
+	f := testFS(t)
+	if err := f.EnsurePlatformHook("demo"); err != nil {
+
+		t.Fatalf("a tenant with no release yet: %v", err)
+	}
+	sha, err := f.EmptyArtifact()
+	if err != nil {
+
+		t.Fatal(err)
+	}
+	if err := f.SwapAppCurrent("demo", sha); err != nil {
+
+		t.Fatal(err)
+	}
+	hook := filepath.Join(f.cfg.ArtifactsDir(), sha, filepath.FromSlash(platformhook.RelPath))
+	if err := os.Remove(hook); err != nil {
+
+		t.Fatal(err)
+	}
+	if err := f.EnsurePlatformHook("demo"); err != nil {
+
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(hook); err != nil || !bytes.Equal(body, platformhook.Source) {
+
+		t.Fatalf("hook not restored: %v", err)
+	}
+	st1, _ := os.Stat(hook)
+	if err := f.EnsurePlatformHook("demo"); err != nil {
+
+		t.Fatal(err)
+	}
+	st2, _ := os.Stat(hook)
+	if !os.SameFile(st1, st2) {
+
+		t.Error("an identical hook was rewritten")
 	}
 }

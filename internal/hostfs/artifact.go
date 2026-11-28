@@ -1,6 +1,7 @@
 package hostfs
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -12,6 +13,8 @@ import (
 	"path/filepath"
 	"sort"
 	"time"
+
+	"github.com/citadel-ai-apps/citadel/internal/platformhook"
 )
 
 // appSubdirs are the three directories the image entrypoint points its
@@ -66,6 +69,13 @@ func ArtifactDigest(srcDir string) (string, error) {
 		if !info.Mode().IsRegular() {
 
 			return fmt.Errorf("hostfs: %s is not a regular file (mode %s); releases contain files only", rel, info.Mode())
+		}
+		// The platform hook is the platform's, not the release's: it is
+		// written into every staged artifact and refreshed in place, so it
+		// must not move the digest the tenant's release is known by.
+		if filepath.ToSlash(rel) == platformhook.RelPath {
+
+			return nil
 		}
 		entries = append(entries, entry{rel: filepath.ToSlash(rel), mode: info.Mode()})
 		return nil
@@ -162,6 +172,10 @@ func (f *FS) StageArtifact(srcDir string) (string, error) {
 			return "", err
 		}
 	}
+	if err := writePlatformHook(tmp); err != nil {
+
+		return "", err
+	}
 	if err := os.Chmod(tmp, 0o755); err != nil {
 
 		return "", err
@@ -197,6 +211,70 @@ func (f *FS) EmptyArtifact() (string, error) {
 		}
 	}
 	return f.StageArtifact(tmp)
+}
+
+// EnsurePlatformHook makes the artifact a tenant's app/current points at carry
+// the current platform hook.
+//
+// Idempotent and cheap when nothing changed: the file is only rewritten when
+// its content differs. Artifacts staged by an earlier control plane get it the
+// first time a tenant using them is reconciled. A tenant with no current
+// release yet is not an error; there is nothing to write into.
+func (f *FS) EnsurePlatformHook(tenantID string) error {
+
+	dir, err := filepath.EvalSymlinks(f.AppCurrent(tenantID))
+	if os.IsNotExist(err) {
+
+		return nil
+	}
+	if err != nil {
+
+		return err
+	}
+	// Only ever write into the artifact store: app/current is ours, but a
+	// link that resolves elsewhere is not something to write through.
+	store, err := filepath.EvalSymlinks(f.cfg.ArtifactsDir())
+	if err != nil {
+
+		return err
+	}
+	if filepath.Dir(dir) != store {
+
+		return fmt.Errorf("hostfs: app/current for %s resolves outside the artifact store: %s", tenantID, dir)
+	}
+	return writePlatformHook(dir)
+}
+
+// writePlatformHook writes the platform hook into a release tree, atomically,
+// unless the identical file is already there.
+func writePlatformHook(root string) error {
+
+	dst := filepath.Join(root, filepath.FromSlash(platformhook.RelPath))
+	if cur, err := os.ReadFile(dst); err == nil && bytes.Equal(cur, platformhook.Source) {
+
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+
+		return err
+	}
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, platformhook.Source, 0o644); err != nil {
+
+		return err
+	}
+	// WriteFile honours the umask; the container reads this as another uid.
+	if err := os.Chmod(tmp, 0o644); err != nil {
+
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+
+		_ = os.Remove(tmp)
+		return fmt.Errorf("hostfs: write platform hook: %w", err)
+	}
+	return nil
 }
 
 // SwapAppCurrent repoints a tenant's app/current symlink at an artifact.

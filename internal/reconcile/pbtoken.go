@@ -2,7 +2,9 @@ package reconcile
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"time"
 
@@ -43,10 +45,42 @@ func (r *Reconciler) mintFrom(ctx context.Context, t store.Tenant, dataDir, pbVe
 	return tok.Token, nil
 }
 
+// ProbeKeyEnv is the variable the platform hook reads the probe key from.
+const ProbeKeyEnv = "CITADEL_PROBE_KEY"
+
+// probeKeyFor derives the tenant's probe key (health.ProbeHeader) from its
+// encryption key.
+//
+// Derived, not stored: there is nothing new to provision, back up or rotate,
+// and it changes exactly when the encryption key does. The encryption key is
+// already in the tenant's environment (PB_ENCRYPTION_KEY), so handing the
+// tenant a one-way function of it reveals nothing. What matters is that
+// nobody OUTSIDE the instance can produce it, so nobody can use the header to
+// keep their own requests out of the tenant's logs.
+func probeKeyFor(encKey string) string {
+
+	m := hmac.New(sha256.New, []byte(encKey))
+	m.Write([]byte("citadel-probe-v1"))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// probeCtx attaches the tenant's probe key to ctx. A tenant whose key cannot
+// be read is probed without one: its probes get logged, which costs disk, and
+// the probe still reports the truth, which is what matters.
+func (r *Reconciler) probeCtx(ctx context.Context, t store.Tenant) context.Context {
+
+	key, err := r.fs.EncryptionKey(t.ID)
+	if err != nil {
+
+		return ctx
+	}
+	return health.WithProbeKey(ctx, probeKeyFor(key))
+}
+
 // waitReady is health.WaitReady with a token signed per attempt.
 func (r *Reconciler) waitReady(ctx context.Context, t store.Tenant) error {
 
-	return r.hc.WaitReady(ctx, t.Hostname, t.RuntimeVersion, r.healthToken(t), r.cfg.HealthTimeout.D())
+	return r.hc.WaitReady(r.probeCtx(ctx, t), t.Hostname, t.RuntimeVersion, r.healthToken(t), r.cfg.HealthTimeout.D())
 }
 
 // ensureSeat creates the owner seat with a password nobody will ever see.

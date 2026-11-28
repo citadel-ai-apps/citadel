@@ -19,6 +19,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/citadel-ai-apps/citadel/internal/platformhook"
 )
 
 // Limits bound what an upload may contain (design §6 defaults).
@@ -212,6 +214,13 @@ func entryPath(name string) (clean string, isDir bool, err error) {
 	default:
 		return "", false, fmt.Errorf("%w: %q is not under pb_hooks/, pb_migrations/ or pb_public/, and is not %s",
 			ErrForeignPath, name, ManifestName)
+	}
+	// The platform writes this one itself (internal/platformhook) and would
+	// overwrite the package's copy at staging. Refusing it here says so,
+	// instead of silently shipping something other than what was uploaded.
+	if clean == platformhook.RelPath {
+
+		return "", false, fmt.Errorf("%w: %q is reserved for the platform", ErrForeignPath, name)
 	}
 	// A bare "pb_hooks" entry with no trailing slash is still a directory as far
 	// as the layout is concerned.

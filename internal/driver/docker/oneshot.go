@@ -106,6 +106,7 @@ func (d *Driver) oneShot(ctx context.Context, spec driver.InstanceSpec, args ...
 
 		host.Resources.PidsLimit = &pids
 	}
+	applyIOLimits(&host.Resources, spec.IO)
 
 	created, err := d.cli.ContainerCreate(ctx, cfg, host, nil, nil, "")
 	if err != nil {

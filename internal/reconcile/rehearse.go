@@ -291,6 +291,8 @@ func (r *Reconciler) rehearsalSpec(ctx context.Context, t store.Tenant, job stor
 	spec.Network = config.NetworkName(netpolicy.RehearsalSlug(job.ID))
 	spec.IP = alloc.TenantIP.String()
 	spec.DataDir = dataCopy
+	// The copy has its own device; the cap follows the data.
+	spec.IO = r.ioLimits(t.ID, dataCopy)
 	spec.EgressNet, spec.EgressIP = "", ""
 	for k := range spec.Env {
 

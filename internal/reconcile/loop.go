@@ -63,6 +63,15 @@ type Reconciler struct {
 	// without a PATCH per tenant on every tick.
 	republished sync.Map
 
+	// probes holds, per tenant, when this process last saw each health check
+	// pass (probeTimes). In memory on purpose: a restarted control plane
+	// probes everything at once, which is the right default.
+	probes sync.Map
+
+	// thrash holds each tenant's thrashState: pressure counters from the last
+	// sample and whether it is currently reported as thrashing.
+	thrash sync.Map
+
 	// attest and signer are optional so the reconciler can run in tests and in
 	// the acceptance harness without a signing key on disk. A nil attest means
 	// no signed reports, never a silently different verdict.
@@ -505,7 +514,7 @@ func (r *Reconciler) specFor(ctx context.Context, t store.Tenant) (driver.Instan
 
 		return driver.InstanceSpec{}, err
 	}
-	env := map[string]string{"PB_ENCRYPTION_KEY": key}
+	env := map[string]string{"PB_ENCRYPTION_KEY": key, ProbeKeyEnv: probeKeyFor(key)}
 	// Set for every tenant, granted or not. These are ergonomics, never
 	// enforcement — the DOCKER-USER DROP is the boundary — and making
 	// them a constant of the tenant's life means granting or revoking access
@@ -538,6 +547,7 @@ func (r *Reconciler) specFor(ctx context.Context, t store.Tenant) (driver.Instan
 		CPUs:        t.CPUs,
 		MemMiB:      t.MemMiB,
 		PidsLimit:   r.cfg.PidsLimit,
+		IO:          r.ioLimits(t.ID, r.fs.DataDir(t.ID)),
 		LogMaxBytes: r.cfg.LogMaxBytes,
 		Runtime:     r.cfg.TenantRuntime,
 		Env:         env,
@@ -545,6 +555,33 @@ func (r *Reconciler) specFor(ctx context.Context, t store.Tenant) (driver.Instan
 		SeccompProfilePath: r.cfg.SeccompProfile,
 		AppArmorProfile:    r.cfg.AppArmorProfile,
 	}, nil
+}
+
+// ioLimits is the per-tenant io.max cap on the device backing dataDir.
+//
+// A data dir whose device cannot be resolved (not mounted yet, or not Linux)
+// gets no cap rather than a failed create: the mount is checked separately
+// (DataDeviceID), and a container that is up without a cap is better than a
+// tenant that is down because of one. Once the device resolves, the spec
+// differs and the container is recreated with the cap.
+func (r *Reconciler) ioLimits(tenantID, dataDir string) driver.IOLimits {
+
+	l := driver.IOLimits{
+		ReadBps: r.cfg.TenantIOReadBps, WriteBps: r.cfg.TenantIOWriteBps,
+		ReadIOps: r.cfg.TenantIOReadIOps, WriteIOps: r.cfg.TenantIOWriteIOps,
+	}
+	if l == (driver.IOLimits{}) {
+
+		return l
+	}
+	dev, err := hostfs.BlockDeviceOf(dataDir)
+	if err != nil {
+
+		r.log.Debug("no block device for the tenant's data; IO is uncapped", "tenant", tenantID, "err", err)
+		return driver.IOLimits{}
+	}
+	l.Device = dev
+	return l
 }
 
 // lockBudget is how long an operation a caller is waiting on retries for the

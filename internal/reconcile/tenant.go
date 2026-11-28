@@ -45,6 +45,10 @@ func (r *Reconciler) tenant(ctx context.Context, t store.Tenant) error {
 		return err
 	}
 
+	if t.DesiredState != store.DesiredRunning {
+
+		r.forgetRuntime(t.ID)
+	}
 	switch t.DesiredState {
 
 	case store.DesiredDeleted:
@@ -119,6 +123,13 @@ func (r *Reconciler) ensureRunning(ctx context.Context, t store.Tenant) error {
 
 		return err
 	}
+	// Releases staged before the hook existed get it here. Not fatal: without
+	// it the tenant is served exactly as before, only with probe lines in its
+	// logs.
+	if err := r.fs.EnsurePlatformHook(t.ID); err != nil {
+
+		r.log.Warn("could not write the platform hook into the tenant's release", "tenant", t.ID, "err", err)
+	}
 
 	// The reconciler NEVER changes an instance's runtime version (INV-11),
 	// whether its container is running, stopped or gone. A digest difference
@@ -156,6 +167,14 @@ func (r *Reconciler) ensureRunning(ctx context.Context, t store.Tenant) error {
 	if needsStart {
 
 		ready, wait := backoffReady(in.RestartCount, in.LastRestartAt, time.Now())
+		if !ready && wait == 0 && r.thrashReason(t.ID) != "" {
+
+			// A tenant that keeps dying because its data no longer fits its
+			// memory is not "failed": marking it so would take it offline
+			// for a problem the owner fixes with a resize. Keep retrying at
+			// the slowest rung instead.
+			ready, wait = backoffReady(len(backoffLadder), in.LastRestartAt, time.Now())
+		}
 		if !ready {
 
 			if wait == 0 {
@@ -181,6 +200,9 @@ func (r *Reconciler) ensureRunning(ctx context.Context, t store.Tenant) error {
 			r.log.Info("container config differs from spec", "tenant", t.ID, "diff", st.SpecDiff)
 		}
 		h, err := r.drv.Ensure(ctx, spec)
+		// A new container has proved nothing yet: probe it on every tick
+		// until it has, whatever the previous one's record was.
+		r.probes.Delete(t.ID)
 		if err != nil {
 
 			return r.recordAttempt(ctx, t, in, err)
@@ -205,7 +227,8 @@ func (r *Reconciler) ensureRunning(ctx context.Context, t store.Tenant) error {
 		r.log.Warn("could not start host-side log collection", "tenant", t.ID, "err", err)
 	}
 
-	return r.checkHealth(ctx, t, in)
+	r.sampleThrash(ctx, t)
+	return r.checkHealth(ctx, t, in, st.StartedAt)
 }
 
 func (r *Reconciler) ensureEdgeWiring(ctx context.Context, t store.Tenant, alloc netpolicy.Allocation) error {
@@ -315,39 +338,112 @@ func (r *Reconciler) routeSpec(t store.Tenant) proxyctl.RouteSpec {
 	}
 }
 
+// probeTimes is when a tenant last passed each check, in this process.
+//
+// started is the StartedAt of the container they were taken against. A
+// different one means a different process — a deploy, restore, upgrade or
+// rollback recreated it, through any of the paths that call Ensure — and none
+// of its predecessor's history counts: an old binary on migrated data serves
+// /api/health 200 with a broken data plane (INV-4), so only the data-plane
+// check may admit a new container to healthy.
+type probeTimes struct {
+	started   time.Time
+	ping      time.Time
+	dataPlane time.Time
+}
+
+// forContainer returns the history if it was taken against the container
+// started at startedAt, and an empty one otherwise. An unknown start time
+// counts as a new container.
+func (p probeTimes) forContainer(startedAt time.Time) probeTimes {
+
+	if startedAt.IsZero() || !p.started.Equal(startedAt) {
+
+		return probeTimes{started: startedAt}
+	}
+	return p
+}
+
+// probeDue decides which checks a tenant gets this tick.
+//
+// A tenant that is not known healthy — starting, unhealthy, just (re)created,
+// or never probed by this process — gets both on every tick, so failure and
+// recovery are still seen within a tick. A healthy one gets Ping every
+// HealthInterval and the data-plane check every DataPlaneInterval. The data-
+// plane check always comes with a Ping, in the original order.
+//
+// Not every tick for everyone: each probe is a request the tenant's
+// PocketBase may log, and the platform hook that suppresses those lines does
+// nothing on PocketBase < 0.23 or with logging misconfigured by the tenant.
+func probeDue(healthy bool, last probeTimes, now time.Time, healthEvery, dataPlaneEvery time.Duration) (ping, dataPlane bool) {
+
+	if !healthy {
+
+		return true, true
+	}
+	dataPlane = now.Sub(last.dataPlane) >= dataPlaneEvery
+	ping = dataPlane || now.Sub(last.ping) >= healthEvery
+	return ping, dataPlane
+}
+
 // checkHealth records the tenant's observed state.
 //
 // Health means a real data-plane request succeeded, not that /api/health
 // answered: a version-mismatched binary serves /api/health 200 with a broken
-// data plane (design.md INV-4).
-func (r *Reconciler) checkHealth(ctx context.Context, t store.Tenant, in store.Instance) error {
+// data plane (design.md INV-4). Between data-plane checks a healthy tenant is
+// kept healthy by Ping alone; the data-plane check is what admits a tenant to
+// healthy in the first place.
+func (r *Reconciler) checkHealth(ctx context.Context, t store.Tenant, in store.Instance, startedAt time.Time) error {
 
-	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	now := time.Now()
+	var last probeTimes
+	if v, ok := r.probes.Load(t.ID); ok {
+
+		last = v.(probeTimes)
+	}
+	last = last.forContainer(startedAt)
+	doPing, doDataPlane := probeDue(in.ObservedState == store.ObservedHealthy, last, now,
+		r.cfg.HealthInterval.D(), r.cfg.DataPlaneInterval.D())
+	if !doPing {
+
+		return nil
+	}
+
+	probeCtx, cancel := context.WithTimeout(r.probeCtx(ctx, t), 15*time.Second)
 	defer cancel()
 
 	if err := r.hc.Ping(probeCtx, t.Hostname); err != nil {
 
+		r.probes.Delete(t.ID)
 		return r.recordUnhealthy(ctx, t, in, err)
 	}
-	// A token that cannot be signed is an unhealthy instance, not a control
-	// plane error: pb_data is the tenant's, and an unreadable or tampered one
-	// is exactly what this check exists to surface.
-	tok, err := r.healthToken(t)(probeCtx)
-	if err != nil {
+	last.ping = now
+	if doDataPlane {
 
-		return r.recordUnhealthy(ctx, t, in, err)
+		// A token that cannot be signed is an unhealthy instance, not a
+		// control plane error: pb_data is the tenant's, and an unreadable or
+		// tampered one is exactly what this check exists to surface.
+		tok, err := r.healthToken(t)(probeCtx)
+		if err != nil {
+
+			r.probes.Delete(t.ID)
+			return r.recordUnhealthy(ctx, t, in, err)
+		}
+		if err := r.hc.DataPlane(probeCtx, t.Hostname, t.RuntimeVersion, tok); err != nil {
+
+			r.probes.Delete(t.ID)
+			return r.recordUnhealthy(ctx, t, in, err)
+		}
+		last.dataPlane = now
 	}
-	if err := r.hc.DataPlane(probeCtx, t.Hostname, t.RuntimeVersion, tok); err != nil {
+	r.probes.Store(t.ID, last)
 
-		return r.recordUnhealthy(ctx, t, in, err)
-	}
-
-	now := time.Now().UTC()
+	ts := now.UTC()
 	return r.db.Tx(ctx, func(tx bun.Tx) error {
 
 		return store.UpdateInstance(ctx, tx, t.ID, store.InstanceUpdate{
 			ObservedState: new(store.ObservedHealthy),
-			LastHealthAt:  new(now),
+			LastHealthAt:  new(ts),
 			RestartCount:  new(0),
 			LastError:     new(""),
 		})
@@ -368,13 +464,22 @@ func (r *Reconciler) recordUnhealthy(ctx context.Context, t store.Tenant, in sto
 	}
 	r.log.Warn("tenant is not serving its data plane", "tenant", t.ID, "state", state, "err", cause)
 
+	// Thrashing explains the failure better than the probe's timeout does,
+	// and it is not something a restart fixes, so it does not advance the
+	// ladder.
+	thrashing := r.thrashReason(t.ID)
+	lastErr := cause.Error()
+	if thrashing != "" {
+
+		lastErr = thrashing + " (" + lastErr + ")"
+	}
 	return r.db.Tx(ctx, func(tx bun.Tx) error {
 
 		u := store.InstanceUpdate{
 			ObservedState: new(state),
-			LastError:     new(cause.Error()),
+			LastError:     new(lastErr),
 		}
-		if state == store.ObservedUnhealthy {
+		if state == store.ObservedUnhealthy && thrashing == "" {
 
 			// Count this as an attempt so the ladder advances rather than
 			// hammering a container that comes up and fails its data plane.
@@ -404,7 +509,7 @@ func (r *Reconciler) recordAttempt(ctx context.Context, t store.Tenant, in store
 
 		return err
 	}
-	if attempts >= MaxRestarts {
+	if attempts >= MaxRestarts && r.thrashReason(t.ID) == "" {
 
 		in.RestartCount = attempts
 		return r.markFailed(ctx, t, in, cause.Error())

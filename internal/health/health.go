@@ -38,6 +38,34 @@ const RefreshPath = "/api/collections/_superusers/auth-refresh"
 // HealthPath is the liveness endpoint. Necessary but never sufficient.
 const HealthPath = "/api/health"
 
+// ProbeHeader carries the tenant's probe key on the control plane's own
+// liveness and data-plane checks. The platform hook shipped in every release
+// (hostfs.PlatformHookName) recognises it and tells PocketBase not to write
+// the request to the tenant's _logs when it succeeds. Without it, a probe
+// every few seconds filled a small tenant's auxiliary.db until the sandbox
+// thrashed.
+//
+// The key is per tenant and secret, so nobody else can use the header to
+// keep their own requests out of a tenant's logs. Failed probes are still
+// logged: the hook only suppresses the SUCCESS line.
+const ProbeHeader = "X-Citadel-Probe"
+
+type probeKeyCtx struct{}
+
+// WithProbeKey returns a context whose Ping and DataPlane calls carry key in
+// ProbeHeader. Expect and Replay never send it: smoke requests stand in for
+// the tenant's own traffic, and the tenant should see them.
+func WithProbeKey(ctx context.Context, key string) context.Context {
+
+	return context.WithValue(ctx, probeKeyCtx{}, key)
+}
+
+func probeKey(ctx context.Context) string {
+
+	k, _ := ctx.Value(probeKeyCtx{}).(string)
+	return k
+}
+
 // Checker probes instances through the edge.
 type Checker struct {
 	client   *http.Client
@@ -63,7 +91,7 @@ func NewChecker(edgeHost string, edgePort int) *Checker {
 // Ping reports whether the instance answers /api/health through the edge.
 func (c *Checker) Ping(ctx context.Context, hostname string) error {
 
-	resp, err := c.do(ctx, http.MethodGet, hostname, HealthPath, nil)
+	resp, err := c.send(ctx, http.MethodGet, hostname, HealthPath, nil, "", probeKey(ctx))
 	if err != nil {
 
 		return err
@@ -105,7 +133,7 @@ func (c *Checker) DataPlane(ctx context.Context, hostname, pbVersion, token stri
 
 		path = LegacyRefreshPath
 	}
-	resp, err := c.doAuth(ctx, http.MethodPost, hostname, path, token)
+	resp, err := c.send(ctx, http.MethodPost, hostname, path, nil, token, probeKey(ctx))
 	if err != nil {
 
 		return err
@@ -215,17 +243,12 @@ func (c *Checker) Replay(ctx context.Context, hostname string, reqs []SmokeReque
 
 func (c *Checker) do(ctx context.Context, method, hostname, path string, body []byte) (*http.Response, error) {
 
-	return c.send(ctx, method, hostname, path, body, "")
+	return c.send(ctx, method, hostname, path, body, "", "")
 }
 
-// doAuth sends a bodiless request carrying a PocketBase token. The token goes
-// in the header and nowhere else: never a URL, never an error string.
-func (c *Checker) doAuth(ctx context.Context, method, hostname, path, token string) (*http.Response, error) {
-
-	return c.send(ctx, method, hostname, path, nil, token)
-}
-
-func (c *Checker) send(ctx context.Context, method, hostname, path string, body []byte, token string) (*http.Response, error) {
+// send issues one request through the edge. The token and the probe key go in
+// headers and nowhere else: never a URL, never an error string.
+func (c *Checker) send(ctx context.Context, method, hostname, path string, body []byte, token, probe string) (*http.Response, error) {
 
 	var rdr io.Reader
 	if body != nil {
@@ -247,6 +270,10 @@ func (c *Checker) send(ctx context.Context, method, hostname, path string, body 
 	if token != "" {
 
 		req.Header.Set("Authorization", token)
+	}
+	if probe != "" {
+
+		req.Header.Set(ProbeHeader, probe)
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
