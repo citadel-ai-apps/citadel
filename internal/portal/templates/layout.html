@@ -8,6 +8,7 @@
   <meta name="htmx-config" content='{"allowScriptTags":false,"allowEval":false,"includeIndicatorStyles":false,"selfRequestsOnly":true}'>
   <script src="/static/htmx.min.js" defer></script>
   <script src="/static/confirm.js" defer></script>
+  <script src="/static/copy.js" defer></script>
 </head>
 <body>
 <header>
@@ -15,6 +16,7 @@
   <nav>
     <a href="/">projects</a>
     <a href="/grants">approvals</a>
+    {{if eq .Actor.Kind "person"}}<a href="/tokens">tokens</a>{{end}}
     {{if .Operator}}<a href="/attestations">access</a>
     <a href="/fleet">fleet</a>{{end}}
   </nav>

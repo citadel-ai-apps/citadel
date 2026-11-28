@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 	"time"
 
@@ -26,6 +25,10 @@ type CreateTokenRequest struct {
 // The token is bound to a principal — for CI, a service_account — so a
 // pipeline's deploy has a real actor in the audit log instead of an anonymous
 // write nobody can attribute afterwards.
+//
+// This is the operator's door, for any principal and uncapped by token_ttl. A
+// person mints their own from the portal (/tokens), capped; both go through
+// internal/apitoken.
 func (s *Server) createToken(w http.ResponseWriter, req *http.Request) {
 
 	ctx := req.Context()
@@ -53,62 +56,12 @@ func (s *Server) createToken(w http.ResponseWriter, req *http.Request) {
 		writeErr(w, statusFor(err), err)
 		return
 	}
-	// requireCap exempts the platform, so a platform bearer would be every
-	// role on every tenant over TCP. The platform acts in-process and never
-	// needs one.
-	if p.Kind == identity.KindPlatform {
-
-		writeErr(w, http.StatusUnprocessableEntity,
-			fmt.Errorf("api: the platform principal cannot hold a token"))
-		return
-	}
-	if p.Status != identity.StatusActive {
-
-		writeErr(w, http.StatusUnprocessableEntity,
-			fmt.Errorf("api: %s is %s and cannot hold a token", p.ID, p.Status))
-		return
-	}
-	if body.Name == "" {
-
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("api: a token needs a name; it is how an operator knows what to revoke"))
-		return
-	}
-
 	ttl := s.cfg.TokenTTL.D()
 	if body.ExpiresInDays > 0 {
 
 		ttl = time.Duration(body.ExpiresInDays) * 24 * time.Hour
 	}
-	row := store.APIToken{
-		ID:          store.NewID("tk"),
-		PrincipalID: p.ID,
-		Name:        body.Name,
-		CreatedBy:   actor.ID,
-		CreatedAt:   time.Now().UTC(),
-		ExpiresAt:   time.Now().UTC().Add(ttl),
-	}
-	plaintext, hash := authn.NewToken(row.ID)
-	row.Hash = hash
-
-	err = s.db.Tx(ctx, func(tx bun.Tx) error {
-
-		if err := store.InsertToken(ctx, tx, row); err != nil {
-
-			return err
-		}
-		// No secret in the detail: audit rows outlive tenant data and hold
-		// references, never values (§14.4). The token id is the reference.
-		_, err := s.audit.Append(ctx, tx, auditlog.Event{
-			ActorID: actor.ID, ActorKind: actor.Kind,
-			Action:     auditlog.ActionTokenCreated,
-			SubjectRef: "api_token/" + row.ID,
-			Detail: map[string]any{
-				"principal": row.PrincipalID, "name": row.Name,
-				"expires_at": row.ExpiresAt.Format(time.RFC3339),
-			},
-		})
-		return err
-	})
+	row, plaintext, err := s.tokens.Mint(ctx, actor, p, body.Name, ttl)
 	if err != nil {
 
 		writeErr(w, statusFor(err), err)
@@ -139,27 +92,7 @@ func (s *Server) revokeToken(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	id := pathID(req)
-	row, err := store.TokenByID(ctx, s.db.Reader(), id)
-	if err != nil {
-
-		writeErr(w, statusFor(err), err)
-		return
-	}
-	err = s.db.Tx(ctx, func(tx bun.Tx) error {
-
-		if err := store.RevokeToken(ctx, tx, id, actor.ID); err != nil {
-
-			return err
-		}
-		_, err := s.audit.Append(ctx, tx, auditlog.Event{
-			ActorID: actor.ID, ActorKind: actor.Kind,
-			Action:     auditlog.ActionTokenRevoked,
-			SubjectRef: "api_token/" + id,
-			Detail:     map[string]any{"principal": row.PrincipalID, "name": row.Name},
-		})
-		return err
-	})
-	if err != nil {
+	if _, err := s.tokens.Revoke(ctx, actor, id, ""); err != nil {
 
 		writeErr(w, statusFor(err), err)
 		return

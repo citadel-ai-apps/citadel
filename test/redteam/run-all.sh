@@ -1033,7 +1033,7 @@ resource_disk() {
     wbps="$(docker inspect -f '{{range .HostConfig.BlkioDeviceWriteBps}}{{.Rate}} {{end}}' "pb-$SLUG" 2>/dev/null | awk '{print $1}')"
     [ "${wbps:-0}" -gt 0 ] 2>/dev/null || wbps=10485760
     mem_mib="$(tenant_col "$SLUG" mem_mib)"
-    deadline=$(( DISK_MIB * 1048576 / wbps * 3 / 2 + 60 ))
+    deadline=$(( DISK_MIB * 1048576 * 3 / (wbps * 2) + 60 ))
     note "disk-fill: write cap $((wbps / 1048576)) MiB/s, deadline ${deadline}s"
     avail_before="$(df -B1 --output=avail "$PB_ROOT" | tail -1 | tr -d ' ')"
     start="$(date +%s)"

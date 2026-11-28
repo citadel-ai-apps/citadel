@@ -143,9 +143,15 @@ docker run -d --rm --name "${NP_PREFIX}-sni-client" \
 sleep 15
 
 # tls_out <connect-host> <sni-host> — one session, as the client saw it.
+#
+# Bounded: with ssl-bump on the port, Squid answers a denied CONNECT with 200
+# and then holds the socket until request_start_timeout (5 minutes), and
+# s_client has no timeout of its own. A session cut off here never completed
+# its handshake, which is all the assertions below ask of a refusal; an honest
+# session completes in well under a second.
 tls_out() {
     run_in "${NP_PREFIX}-sni-client" sh -c \
-        "openssl s_client -connect $1:443 -servername $2 -proxy $PROXY_IP:3128 \
+        "timeout 20 openssl s_client -connect $1:443 -servername $2 -proxy $PROXY_IP:3128 \
            -verify_return_error -brief </dev/null 2>&1"
 }
 

@@ -21,6 +21,7 @@ import (
 
 	"github.com/gorilla/mux"
 
+	"github.com/citadel-ai-apps/citadel/internal/apitoken"
 	"github.com/citadel-ai-apps/citadel/internal/attest"
 	"github.com/citadel-ai-apps/citadel/internal/auditlog"
 	"github.com/citadel-ai-apps/citadel/internal/authn"
@@ -52,6 +53,7 @@ type Server struct {
 	drv    *dockerdrv.Driver
 	audit  *auditlog.Logger
 	bg     *breakglass.Service
+	tokens *apitoken.Service
 	log    *slog.Logger
 	router *mux.Router
 
@@ -91,7 +93,7 @@ func New(o Options) *Server {
 		bkp: o.Backups, rec: o.Reconciler,
 		drv: o.Driver, audit: o.Audit, log: o.Log, router: mux.NewRouter(),
 		attest: o.Attest, signer: o.Signer,
-		bg: breakglass.New(o.DB, o.Audit),
+		bg: breakglass.New(o.DB, o.Audit), tokens: apitoken.New(o.DB, o.Audit),
 	}
 	s.routes()
 	return s
@@ -248,6 +250,7 @@ func statusFor(err error) int {
 		errors.Is(err, breakglass.ErrEnded):
 		return http.StatusConflict
 	case errors.Is(err, breakglass.ErrInvalid),
+		errors.Is(err, apitoken.ErrInvalid),
 		errors.Is(err, breakglass.ErrNotBreakglass),
 		errors.Is(err, identity.ErrNotPerson):
 		return http.StatusBadRequest
@@ -304,7 +307,8 @@ func statusFor(err error) int {
 		errors.Is(err, reconcile.ErrNotRunning),
 		errors.Is(err, reconcile.ErrPinNeedsJustification),
 		errors.Is(err, store.ErrEOLDateRequired),
-		errors.Is(err, store.ErrBadVersionState):
+		errors.Is(err, store.ErrBadVersionState),
+		errors.Is(err, apitoken.ErrRefused):
 		return http.StatusUnprocessableEntity
 	case errors.Is(err, hostfs.ErrLocked):
 		return http.StatusConflict

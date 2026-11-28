@@ -32,6 +32,7 @@ import (
 
 	"github.com/gorilla/mux"
 
+	"github.com/citadel-ai-apps/citadel/internal/apitoken"
 	"github.com/citadel-ai-apps/citadel/internal/attest"
 	"github.com/citadel-ai-apps/citadel/internal/auditlog"
 	"github.com/citadel-ai-apps/citadel/internal/authn"
@@ -73,6 +74,7 @@ type Server struct {
 	tpl      *template.Template
 	router   *mux.Router
 	bg       *breakglass.Service
+	tokens   *apitoken.Service
 
 	// bgAudited is the (grant, action) pairs already audited under a
 	// break-glass session: the first page view of an impersonation, the first
@@ -130,7 +132,7 @@ func New(o Options) (*Server, error) {
 		api: o.API, attest: o.Attest, signer: o.Signer,
 		log: o.Log, tpl: tpl, router: mux.NewRouter(),
 		throttle: newLoginThrottle(), hashSlots: make(hashSlots, concurrentHashes),
-		bg: breakglass.New(o.DB, o.Audit),
+		bg: breakglass.New(o.DB, o.Audit), tokens: apitoken.New(o.DB, o.Audit),
 	}
 	dummy, err := authn.HashPassword(rand.Text())
 	if err != nil {
@@ -161,6 +163,11 @@ func (s *Server) routes() {
 	in.HandleFunc("/", s.tenantsPage).Methods(http.MethodGet)
 	in.HandleFunc("/grants", s.grantQueuePage).Methods(http.MethodGet)
 	in.HandleFunc("/attestations", s.attestationsPage).Methods(http.MethodGet)
+	// A person's own API tokens. Session only: /api/ is mounted outside this
+	// subrouter, so a bearer token can never mint another.
+	in.HandleFunc("/tokens", s.tokensPage).Methods(http.MethodGet)
+	in.HandleFunc("/tokens", s.createToken).Methods(http.MethodPost)
+	in.HandleFunc("/tokens/{tid}/revoke", s.revokeToken).Methods(http.MethodPost)
 	// Operator actions on a tenant live under /attestations, not /t/: every /t/
 	// route is role-checked, and the operator has no role on most tenants. The
 	// re-check is for any operator; break-glass is for a named person with the

@@ -541,10 +541,13 @@ Three audiences. The API has two subrouters, operator (`/api/v1/admin/…`) and 
 deploy, rollback, logs, start, stop, restart, backups and restores, upgrade requests and jobs, the effective egress
 allowlist with recent denials. From §14 as well: owner and ownership history, transfer
 offer/accept, the tenant's grants (active, pending, expired, denied with reasons), grant
-request and revoke, the latest attestation, and every platform access to its data.
+request and revoke, the latest attestation, and every platform access to its data. A person
+also creates, lists and revokes their own API tokens, with a lifetime capped by `token_ttl`,
+from a portal session only (`/tokens`): a bearer token never mints a token, or a stolen one
+could outlive its own expiry and revocation.
 
 **Operator-only**: provision and delete tenants, resize (memory only, applied by recreating
-the container), principals and API tokens, the fleet view, runtime versions and their
+the container), principals and API tokens for any principal, the fleet view, runtime versions and their
 lifecycle, the upgrade queue, quarantine, Tier-2 approve/deny (the denial reason is shown to
 the tenant verbatim), break-glass (open, close, review) and the operator flag, on-demand
 attestation, and audit query/export/verify.

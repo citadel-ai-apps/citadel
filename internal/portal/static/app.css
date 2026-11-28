@@ -119,3 +119,12 @@ pre.small { font-size: .75rem; white-space: pre-wrap; word-break: break-all; mar
 .tabs a { color: var(--muted); text-decoration: none; padding: .5rem 0; margin-bottom: -1px; border-bottom: 2px solid transparent; }
 .tabs a:hover { color: var(--ink); }
 .tabs a.on { color: var(--ink); border-bottom-color: var(--accent); }
+
+/* A just-created API token: shown once, so it stands out. */
+.secret { border-color: var(--ok); }
+.secret .row { display: flex; gap: .5rem; align-items: center; }
+.secret input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin-top: 0; }
+input[type=number] {
+  width: 6rem; margin-top: .25rem; padding: .45rem .6rem;
+  background: #0d1016; color: var(--ink); border: 1px solid var(--line); border-radius: 6px;
+}

@@ -108,6 +108,21 @@ func TestEveryTemplateRenders(t *testing.T) {
 			}{{Grant: store.Grant{ID: "g-3", TenantID: "demo", Kind: store.GrantEgressHost,
 				Subject: "api.stripe.com", Tier: 1, RequestedBy: "person:alice", RequestedAt: now}, State: store.DecisionRevoked}}},
 		}, "api.stripe.com"},
+		{"tokens.html", page{
+			Title: "API tokens", Actor: identity.Actor{ID: "person:alice", Kind: identity.KindPerson}, CSRF: "csrf",
+			Data: tokensView{MaxDays: 90, MaxName: 80, Tokens: []tokenRow{
+				{Token: store.APIToken{ID: "tk-1", PrincipalID: "person:alice", Name: "laptop", CreatedBy: "platform", CreatedAt: now, ExpiresAt: now.Add(time.Hour), LastUsedAt: &now}, State: "active"},
+				{Token: store.APIToken{ID: "tk-0", PrincipalID: "person:alice", Name: "old", CreatedBy: "person:alice", CreatedAt: now, ExpiresAt: now}, State: "expired"},
+			}},
+		}, `action="/tokens/tk-1/revoke"`},
+		{"tokens.html secret", page{
+			Title: "API tokens", Actor: identity.Actor{ID: "person:alice", Kind: identity.KindPerson}, CSRF: "csrf",
+			Data: tokensView{MaxDays: 90, Created: &store.APIToken{ID: "tk-2", Name: "new", ExpiresAt: now}, Secret: "tk-2.s3cret"},
+		}, `value="tk-2.s3cret"`},
+		{"tokens.html empty", page{
+			Title: "API tokens", Actor: identity.Actor{ID: "person:alice", Kind: identity.KindPerson}, CSRF: "csrf",
+			Data: tokensView{},
+		}, "No tokens yet"},
 		{"attestations.html", page{
 			Title: "Access", Actor: identity.Actor{ID: "platform", Kind: identity.KindPlatform}, CSRF: "csrf", Operator: true,
 			Data: map[string]any{

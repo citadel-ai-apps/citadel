@@ -1,0 +1,62 @@
+{{define "tokens.html"}}
+{{template "head" .}}
+<h1>API tokens</h1>
+<p class="sub">Your personal keys for publishing from your computer or a script, as {{.Actor.ID}}. A token can do
+  what you can do on your projects, and nothing more. Every token expires.</p>
+{{with .Data.Created}}
+<section class="card secret">
+  <h2>New token: {{.Name}}</h2>
+  <p>Copy it now and keep it somewhere private. It is shown only this once: if you lose it, revoke it and create
+    another.</p>
+  <div class="row">
+    <input type="text" id="new-token" value="{{$.Data.Secret}}" readonly autocomplete="off" spellcheck="false"
+           aria-label="the new token">
+    <button type="button" data-copy="new-token">copy</button>
+  </div>
+  <p class="hint">Expires {{stamp .ExpiresAt}}. Send it as <code>Authorization: Bearer &lt;token&gt;</code> to this
+    portal's <code>/api/</code>. Never paste it into a chat.</p>
+</section>
+{{end}}
+<section class="card">
+  <h2>Create a token</h2>
+  <form method="post" action="/tokens">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Name, so you know what to revoke later
+      <input type="text" name="name" required maxlength="{{.Data.MaxName}}" placeholder="laptop" autocomplete="off">
+    </label>
+    {{if .Data.MaxDays}}
+    <label>Lifetime in days (at most {{.Data.MaxDays}})
+      <input type="number" name="days" min="1" max="{{.Data.MaxDays}}" value="{{.Data.MaxDays}}" required>
+    </label>
+    {{end}}
+    <button type="submit">Create token</button>
+  </form>
+</section>
+<h2>Your tokens</h2>
+{{if .Data.Tokens}}
+<table>
+  <thead><tr><th>name</th><th>created</th><th>expires</th><th>last used</th><th>state</th><th></th></tr></thead>
+  <tbody>
+  {{range .Data.Tokens}}
+    <tr>
+      <td>{{.Token.Name}}</td>
+      <td>{{stamp .Token.CreatedAt}}{{if ne .Token.CreatedBy .Token.PrincipalID}} <span class="hint">by {{.Token.CreatedBy}}</span>{{end}}</td>
+      <td>{{stamp .Token.ExpiresAt}}</td>
+      <td>{{ago .Token.LastUsedAt}}</td>
+      <td><span class="state {{.State}}">{{.State}}</span></td>
+      <td>{{if eq .State "active"}}
+        <form method="post" action="/tokens/{{.Token.ID}}/revoke" class="inline"
+              data-confirm="Revoke {{.Token.Name}}? Anything still using it stops working at once.">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit" class="link">revoke</button>
+        </form>
+      {{end}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="empty">No tokens yet.</p>
+{{end}}
+{{template "foot" .}}
+{{end}}

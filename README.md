@@ -285,7 +285,13 @@ hack/in-vm.sh bin/citadel principal set-password person:ubuntu --password <secre
   There are two exceptions. Downloading a release package needs the deploy
   capability, because the package is the tenant's code. Accepting or declining
   an ownership transfer can only be done by the principal it was offered to.
-  The platform principal cannot hold a token:
+  The platform principal cannot hold a token.
+- **API tokens** are personal. A signed-in person creates, lists and revokes
+  their own on the portal's **tokens** page (`/tokens`): a name, a lifetime of
+  at most `token_ttl` (90 days by default), and the secret shown once with a
+  copy button. Only a portal session can create one, never another token. The
+  operator keeps `citadel token` on the host for service accounts, for
+  creating one on someone's behalf, and for revoking anyone's:
 
 ```sh
 hack/in-vm.sh bin/citadel token create --principal person:ubuntu --name ci   # prints the secret once
