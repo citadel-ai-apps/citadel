@@ -69,6 +69,7 @@ func TestEveryRouteResolves(t *testing.T) {
 		{http.MethodGet, "/api/v1/tenants/demo/backups", "demo"},
 		{http.MethodPost, "/api/v1/tenants/demo/backups", "demo"},
 		{http.MethodGet, "/api/v1/tenants/demo/egress", "demo"},
+		{http.MethodGet, "/api/v1/tenants/demo/smtp", "demo"},
 		{http.MethodGet, "/api/v1/tenants/demo/grants", "demo"},
 		{http.MethodPost, "/api/v1/tenants/demo/grants", "demo"},
 		{http.MethodDelete, "/api/v1/tenants/demo/grants/g-1234", "demo"},

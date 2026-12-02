@@ -73,6 +73,10 @@ type Change struct {
 	Rule     Rule
 	Repaired bool // the rule was expected to exist already: this is drift
 	Removed  bool // the rule was pruned because no active grant justifies it
+	// Extra: copies of a platform rule under specs this release did not all
+	// write were removed (Removed is set too). Drift unless `first`: at
+	// start-up it is the previous release's shape being replaced.
+	Extra bool
 }
 
 // EnsurePlatformRules asserts the rules that are not per-tenant: the host-protection
@@ -124,6 +128,11 @@ func (m *Manager) EnsurePlatformRules(first bool) ([]Change, error) {
 		}
 	}
 
+	if err := m.ensureSMTPReplyRule(); err != nil {
+
+		return changes, err
+	}
+
 	// Written bottom-up so each -I lands above the last: inserting at position
 	// 1 in reverse order leaves the slice's order in the chain.
 	//
@@ -137,10 +146,12 @@ func (m *Manager) EnsurePlatformRules(first bool) ([]Change, error) {
 
 		return changes, err
 	}
-	if err := m.dropDuplicatePlatformRules(rules); err != nil {
+	dups, err := m.dropDuplicatePlatformRules(rules)
+	if err != nil {
 
 		return changes, err
 	}
+	changes = append(changes, dups...)
 	for i := len(rules) - 1; i >= 0; i-- {
 
 		r := rules[i]
@@ -191,7 +202,151 @@ func (m *Manager) EnsurePlatformRules(first bool) ([]Change, error) {
 			}
 		}
 	}
-	return changes, nil
+	rewritten, err := m.removeStaleSMTPRules()
+	if err != nil {
+
+		return changes, err
+	}
+	return append(changes, rewritten...), nil
+}
+
+// ensureSMTPReplyRule keeps the relay's reply accept above the egress bridge's
+// INPUT drop. Position 1 when written; moved back to 1 if the drop was
+// re-inserted above it, because below the drop it never matches.
+func (m *Manager) ensureSMTPReplyRule() error {
+
+	relay, enabled, err := smtpRelayAddr(m.cfg)
+	if err != nil {
+
+		return err
+	}
+	if !enabled {
+
+		if _, err := m.ipt.removeByComment(ChainInput, tagHostProtectSMTPReplies, false); err != nil {
+
+			return fmt.Errorf("netpolicy: remove relay reply accept: %w", err)
+		}
+		return nil
+	}
+	r := smtpRelayReplyRule(m.cfg, relay)
+	listed, err := m.ipt.list(ChainInput, false)
+	if err != nil {
+
+		return fmt.Errorf("netpolicy: read %s: %w", ChainInput, err)
+	}
+	acceptLine, dropLine, accepts := 0, 0, 0
+	for _, lr := range listed {
+
+		switch lr.Comment {
+
+		case tagHostProtectSMTPReplies:
+			accepts++
+			if acceptLine == 0 {
+
+				acceptLine = lr.Line
+			}
+		case tagHostProtectEgress:
+			if dropLine == 0 {
+
+				dropLine = lr.Line
+			}
+		}
+	}
+	// Above the drop, and only one: a second copy is the shape an earlier
+	// manager_port wrote.
+	if accepts > 1 || (acceptLine != 0 && dropLine != 0 && acceptLine > dropLine) {
+
+		if _, err := m.ipt.removeByComment(ChainInput, tagHostProtectSMTPReplies, false); err != nil {
+
+			return fmt.Errorf("netpolicy: move relay reply accept: %w", err)
+		}
+	}
+	if _, err := m.ipt.insert(r, 1); err != nil {
+
+		return fmt.Errorf("netpolicy: assert relay reply accept: %w", err)
+	}
+	return nil
+}
+
+// removeStaleSMTPRules drops the relay shapes the current setting does not
+// want, once the wanted ones are in place.
+func (m *Manager) removeStaleSMTPRules() ([]Change, error) {
+
+	stale, err := staleSMTPRules(m.cfg)
+	if err != nil {
+
+		return nil, err
+	}
+	for _, r := range stale {
+
+		if removed, err := m.ipt.remove(r); err != nil {
+
+			return nil, fmt.Errorf("netpolicy: remove stale %s: %w", r.Comment, err)
+
+		} else if removed {
+
+			m.log.Info("removed a relay rule the current smtp_relay setting does not want", "rule", r.String())
+		}
+	}
+	relay, enabled, err := smtpRelayAddr(m.cfg)
+	if err != nil {
+
+		return nil, err
+	}
+	if !enabled {
+
+		if _, err := m.ipt.removeByComment(ChainDockerUser, tagSMTPRelayOut, false); err != nil {
+
+			return nil, fmt.Errorf("netpolicy: remove relay out rules: %w", err)
+		}
+		return nil, nil
+	}
+	// A changed upstream_port, or the out-rules' shape from an earlier release,
+	// leaves old denies behind that refuse what the new ones allow. Re-write
+	// the set when there are extra copies.
+	want := smtpRelayOutRules(m.cfg, relay)
+	listed, err := m.ipt.list(ChainDockerUser, false)
+	if err != nil {
+
+		return nil, fmt.Errorf("netpolicy: read %s: %w", ChainDockerUser, err)
+	}
+	n := 0
+	for _, lr := range listed {
+
+		if lr.Comment == tagSMTPRelayOut {
+
+			n++
+		}
+	}
+	if n <= len(want) {
+
+		return nil, nil
+	}
+	if _, err := m.ipt.removeByComment(ChainDockerUser, tagSMTPRelayOut, false); err != nil {
+
+		return nil, fmt.Errorf("netpolicy: remove stale relay out rules: %w", err)
+	}
+	for _, r := range want {
+
+		pos, err := m.denyPosition()
+		if err != nil {
+
+			return nil, err
+		}
+		if _, err := m.ipt.insert(r, pos); err != nil {
+
+			return nil, fmt.Errorf("netpolicy: assert relay out rule: %w", err)
+		}
+	}
+	// Expected after an upgrade or an upstream_port change (both at start-up);
+	// anywhere else it is a rule somebody added under the relay's tag. The
+	// caller decides which by `first`.
+	m.log.Warn("re-wrote the relay's out rules: more copies were present than this release writes",
+		"found", n, "want", len(want))
+	return []Change{{
+		Rule:    Rule{Chain: ChainDockerUser, Comment: tagSMTPRelayOut},
+		Removed: true, Extra: true,
+	}}, nil
 }
 
 // EgressBinding is the tenant's side of the egress path.
@@ -207,6 +362,19 @@ type EgressBinding struct {
 	ProxyIP  netip.Addr
 	Port     int
 	GrantIDs []string
+
+	// The SMTP relay (§9.7): one accept per active smtp_relay grant, to the
+	// relay's listen port. Empty when the tenant holds none or the relay is
+	// off.
+	RelayIP      netip.Addr
+	RelayPort    int
+	SMTPGrantIDs []string
+}
+
+// Empty reports whether the binding authorises nothing at all.
+func (eg *EgressBinding) Empty() bool {
+
+	return eg == nil || (len(eg.GrantIDs) == 0 && len(eg.SMTPGrantIDs) == 0)
 }
 
 // TenantRules is the DOCKER-USER rule set a tenant should have.
@@ -229,13 +397,20 @@ func TenantRules(tenantID, slug string, in Ingress, eg *EgressBinding) []Rule {
 
 		rules = append(rules, IntraNetworkRule(tenantID, config.BridgeName(slug), in))
 	}
-	if eg == nil || len(eg.GrantIDs) == 0 {
+	if eg.Empty() {
 
 		return rules
 	}
 	for _, gid := range eg.GrantIDs {
 
 		rules = append(rules, EgressAcceptRule(tenantID, gid, eg.TenantIP, eg.ProxyIP, eg.Port))
+	}
+	if eg.RelayIP.IsValid() {
+
+		for _, gid := range eg.SMTPGrantIDs {
+
+			rules = append(rules, SMTPAcceptRule(tenantID, gid, eg.TenantIP, eg.RelayIP, eg.RelayPort))
+		}
 	}
 	return append(rules, TenantDropRule(tenantID, eg.TenantIP))
 }
@@ -395,7 +570,7 @@ func (m *Manager) pruneTenantRules(tenantID string, desired []Rule, knownGrants 
 // denies, and if it sits above an accept it breaks the egress path, which is
 // an ordering violation AssertOrder reports for a human, not something to
 // rearrange behind the operator's back.
-func (m *Manager) dropDuplicatePlatformRules(desired []Rule) error {
+func (m *Manager) dropDuplicatePlatformRules(desired []Rule) ([]Change, error) {
 
 	want := map[string]int{}
 	for _, r := range desired {
@@ -408,13 +583,14 @@ func (m *Manager) dropDuplicatePlatformRules(desired []Rule) error {
 	listed, err := m.ipt.list(ChainDockerUser, false)
 	if err != nil {
 
-		return fmt.Errorf("netpolicy: read %s: %w", ChainDockerUser, err)
+		return nil, fmt.Errorf("netpolicy: read %s: %w", ChainDockerUser, err)
 	}
 	have := map[string]int{}
 	for _, lr := range listed {
 
 		have[lr.Comment]++
 	}
+	var changes []Change
 	for comment, n := range want {
 
 		if have[comment] <= n {
@@ -424,12 +600,16 @@ func (m *Manager) dropDuplicatePlatformRules(desired []Rule) error {
 		removed, err := m.ipt.removeByComment(ChainDockerUser, comment, false)
 		if err != nil {
 
-			return fmt.Errorf("netpolicy: remove duplicate %s: %w", comment, err)
+			return changes, fmt.Errorf("netpolicy: remove duplicate %s: %w", comment, err)
 		}
 		m.log.Error("DRIFT REPAIRED: a platform rule was present more than once, under specs this release did not all write",
 			"comment", comment, "copies", have[comment], "removed", removed)
+		changes = append(changes, Change{
+			Rule:    Rule{Chain: ChainDockerUser, Comment: comment},
+			Removed: true, Extra: true,
+		})
 	}
-	return nil
+	return changes, nil
 }
 
 // repairPosition is where a missing v4 platform rule goes.
@@ -523,9 +703,8 @@ func (v OrderViolation) Error() string { return "netpolicy: " + v.Reason }
 //
 // Only rules this package tagged are considered. Docker inserts nothing into
 // DOCKER-USER itself, but an operator might, and reporting their rule as an
-// ordering violation would be wrong — an untagged rule in DOCKER-USER is an
-// `enforcement_without_grant` question for attestation, not an
-// ordering one.
+// ordering violation would be wrong — an untagged rule in DOCKER-USER is a
+// question of who wrote it, which ForeignRules answers, not an ordering one.
 func (m *Manager) AssertOrder() error {
 
 	listed, err := m.ipt.list(ChainDockerUser, false)

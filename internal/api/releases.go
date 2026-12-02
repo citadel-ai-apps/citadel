@@ -366,3 +366,22 @@ func orEmptyArray(s string) string {
 	}
 	return s
 }
+
+// tenantSMTP is GET /tenants/{id}/smtp: the mail relay's settings for this
+// tenant, its senders and their state, and the relay's own counters (§9.7).
+func (s *Server) tenantSMTP(w http.ResponseWriter, req *http.Request) {
+
+	t, err := s.readTenant(req)
+	if err != nil {
+
+		writeErr(w, statusFor(err), err)
+		return
+	}
+	st, err := reconcile.TenantMailStatus(req.Context(), s.cfg, s.db, s.rec, t.ID)
+	if err != nil {
+
+		writeErr(w, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}

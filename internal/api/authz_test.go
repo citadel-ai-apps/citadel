@@ -133,6 +133,7 @@ var tenantReads = []string{
 	"/api/v1/tenants/demo/upgrade",
 	"/api/v1/tenants/demo/upgrade/uj-1",
 	"/api/v1/tenants/demo/egress",
+	"/api/v1/tenants/demo/smtp",
 	"/api/v1/tenants/demo/grants",
 	"/api/v1/tenants/demo/attestation",
 	"/api/v1/tenants/demo/access-log",
@@ -213,6 +214,7 @@ func TestTCPAllowsTenantReadsWithARole(t *testing.T) {
 			"/api/v1/tenants/demo/backups",
 			"/api/v1/tenants/demo/upgrade",
 			"/api/v1/tenants/demo/egress",
+			"/api/v1/tenants/demo/smtp",
 			"/api/v1/tenants/demo/grants",
 			"/api/v1/tenants/demo/access-log",
 		} {

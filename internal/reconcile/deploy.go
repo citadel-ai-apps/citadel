@@ -33,7 +33,7 @@ var (
 	ErrIncompatible = errors.New("reconcile: release is incompatible with the tenant's runtime version")
 	// ErrEgressDenied is a Tier-0 request: no legitimate reading exists, so the
 	// release is rejected rather than deployed with the host unreachable.
-	ErrEgressDenied = errors.New("reconcile: release requests an egress host that is never grantable")
+	ErrEgressDenied = errors.New("reconcile: release requests an egress host or smtp sender that is never grantable")
 	// ErrWrongTenant guards a release id from another tenant.
 	ErrWrongTenant = errors.New("reconcile: release belongs to another tenant")
 )
@@ -302,20 +302,32 @@ func (r *Reconciler) upgradeActive(ctx context.Context, tenantID string) (bool, 
 	return err == nil, err
 }
 
-// classifyEgress turns each manifest egress entry into a tier decision. It
-// writes nothing: a Tier-0 entry must reject the release before any row exists.
+// classifyEgress turns each manifest egress entry, and each declared SMTP
+// sender, into a tier decision. It writes nothing: a Tier-0 entry must reject
+// the release before any row exists.
 func (r *Reconciler) classifyEgress(ctx context.Context, t store.Tenant, man pkgvalidate.Manifest) ([]GrantOutcome, error) {
 
-	out := make([]GrantOutcome, 0, len(man.Egress))
+	type req struct{ kind, subject string }
+	reqs := make([]req, 0, len(man.Egress)+len(man.SMTPSenders))
 	for _, host := range man.Egress {
 
-		refused, err := store.SubjectWasRefused(ctx, r.db.Reader(), t.ID, store.GrantEgressHost, host)
+		reqs = append(reqs, req{store.GrantEgressHost, host})
+	}
+	for _, sender := range man.SMTPSenders {
+
+		reqs = append(reqs, req{store.GrantSMTPRelay, sender})
+	}
+
+	out := make([]GrantOutcome, 0, len(reqs))
+	for _, q := range reqs {
+
+		refused, err := store.SubjectWasRefused(ctx, r.db.Reader(), t.ID, q.kind, q.subject)
 		if err != nil {
 
 			return nil, err
 		}
 		d := grantpolicy.Classify(
-			grantpolicy.Request{Kind: store.GrantEgressHost, Subject: host},
+			grantpolicy.Request{Kind: q.kind, Subject: q.subject},
 			grantpolicy.TenantContext{
 				PlatformDomains:   []string{r.cfg.AppsDomain},
 				PreviouslyRefused: refused,
@@ -325,8 +337,8 @@ func (r *Reconciler) classifyEgress(ctx context.Context, t store.Tenant, man pkg
 			return nil, fmt.Errorf("%w: %s", ErrEgressDenied, d.Reason)
 		}
 		out = append(out, GrantOutcome{
-			Kind:     store.GrantEgressHost,
-			Subject:  host,
+			Kind:     q.kind,
+			Subject:  q.subject,
 			Tier:     d.Tier,
 			Decision: grantpolicy.DecisionFor(d.Tier),
 			Reason:   d.Reason,

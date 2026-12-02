@@ -29,6 +29,8 @@ type fakeIpt struct {
 	// present names, by comment, the rules -C reports as installed. Everything
 	// else is absent, so insert() writes it.
 	present map[string]bool
+	// specOut answers `-S CHAIN`, keyed like listings.
+	specOut map[string]string
 }
 
 func (f *fakeIpt) run(bin string, args ...string) (string, error) {
@@ -41,6 +43,10 @@ func (f *fakeIpt) run(bin string, args ...string) (string, error) {
 			return out, nil
 		}
 		return "Chain " + args[1] + " (policy ACCEPT)\n", nil
+	}
+	if len(args) >= 2 && args[0] == "-S" {
+
+		return f.specOut[bin+" "+args[1]], nil
 	}
 	f.writes = append(f.writes, bin+" "+strings.Join(args, " "))
 	if args[0] == "-C" {

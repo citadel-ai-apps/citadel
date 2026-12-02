@@ -190,6 +190,7 @@ func (s *Server) routes() {
 	in.HandleFunc("/t/{id}/upgrade/{jobid}", s.upgradePage).Methods(http.MethodGet)
 	in.HandleFunc("/fleet", s.fleetPage).Methods(http.MethodGet)
 	in.HandleFunc("/t/{id}/grants/{gid}/revoke", s.revokeGrant).Methods(http.MethodPost)
+	in.HandleFunc("/t/{id}/smtp-senders", s.requestSender).Methods(http.MethodPost)
 	in.HandleFunc("/t/{id}/grants/{gid}/reenable", s.reenableGrant).Methods(http.MethodPost)
 	in.HandleFunc("/t/{id}/grants/{gid}/reaffirm", s.reaffirmGrant).Methods(http.MethodPost)
 	in.HandleFunc("/t/{id}/owner/{action}", s.ownerAction).Methods(http.MethodPost)

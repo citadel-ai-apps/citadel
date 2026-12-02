@@ -22,7 +22,10 @@ import (
 )
 
 // PolicyVersion is recorded on every decision this ruleset makes.
-const PolicyVersion = "gp-1"
+//
+// gp-2: an smtp_relay subject must be a sender (local@domain or @domain);
+// anything else, or a sender on a platform domain, is Tier 0.
+const PolicyVersion = "gp-2"
 
 // Tiers (design §14.3).
 const (
@@ -103,7 +106,10 @@ func Classify(req Request, tc TenantContext) Decision {
 	case store.GrantEgressHost:
 		return classifyEgress(req.Subject, tc, d)
 
-	case store.GrantSMTPRelay, store.GrantObjectStorage, store.GrantCustomDomain,
+	case store.GrantSMTPRelay:
+		return classifySMTP(req.Subject, tc, d)
+
+	case store.GrantObjectStorage, store.GrantCustomDomain,
 		store.GrantOAuthProvider, store.GrantBackupExport, store.GrantLogAccess:
 		d.Tier = TierHuman
 		d.Reason = fmt.Sprintf("%s always needs a named approver (Tier 2)", req.Kind)
@@ -145,6 +151,22 @@ func classifyEgress(host string, tc TenantContext, d Decision) Decision {
 	}
 	d.Tier = TierAuto
 	d.Reason = fmt.Sprintf("%s is a concrete host outside the denied ranges, so it is granted automatically and recorded (Tier 1)", host)
+	return d
+}
+
+// classifySMTP: a sender is always Tier 2. The relay holds the platform's
+// upstream credentials, so every sender a tenant may use is mail the platform
+// signs for; a human decides, with the domain's ownership as evidence.
+func classifySMTP(sender string, tc TenantContext, d Decision) Decision {
+
+	if err := pkgvalidate.ValidateSMTPSender(sender, pkgvalidate.HostPolicy{PlatformDomains: tc.PlatformDomains}); err != nil {
+
+		d.Tier = TierDenied
+		d.Reason = err.Error()
+		return d
+	}
+	d.Tier = TierHuman
+	d.Reason = fmt.Sprintf("sending as %s through the platform relay always needs a named approver (Tier 2)", sender)
 	return d
 }
 

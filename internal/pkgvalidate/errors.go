@@ -24,5 +24,6 @@ var (
 	ErrRange              = errors.New("pkgvalidate: pocketbase version range is invalid")
 	ErrEgressPolicy       = errors.New("pkgvalidate: egress host is not allowlistable")
 	ErrRefusedSubject     = errors.New("pkgvalidate: egress host was previously denied or revoked for this tenant")
+	ErrSMTPSender         = errors.New("pkgvalidate: smtp sender is not grantable")
 	ErrNoSupportedRuntime = errors.New("pkgvalidate: version range matches no supported runtime")
 )

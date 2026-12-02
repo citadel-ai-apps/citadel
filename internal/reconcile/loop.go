@@ -34,6 +34,7 @@ import (
 	"github.com/citadel-ai-apps/citadel/internal/logcollect"
 	"github.com/citadel-ai-apps/citadel/internal/netpolicy"
 	"github.com/citadel-ai-apps/citadel/internal/proxyctl"
+	"github.com/citadel-ai-apps/citadel/internal/smtpctl"
 	"github.com/citadel-ai-apps/citadel/internal/store"
 )
 
@@ -47,6 +48,7 @@ type Reconciler struct {
 	net    *netpolicy.Manager
 	proxy  *proxyctl.Controller
 	egress *egressctl.Controller
+	smtp   *smtpctl.Controller
 	logs   *logcollect.Collector
 	hc     *health.Checker
 	audit  *auditlog.Logger
@@ -116,6 +118,7 @@ type Options struct {
 	NetPolicy  *netpolicy.Manager
 	Proxy      *proxyctl.Controller
 	Egress     *egressctl.Controller
+	SMTP       *smtpctl.Controller
 	Logs       *logcollect.Collector
 	Health     *health.Checker
 	Audit      *auditlog.Logger
@@ -130,7 +133,7 @@ func New(o Options) *Reconciler {
 
 	return &Reconciler{
 		cfg: o.Config, db: o.DB, fs: o.FS, drv: o.Driver, backup: o.Backup, net: o.NetPolicy,
-		proxy: o.Proxy, egress: o.Egress, logs: o.Logs, hc: o.Health, audit: o.Audit, log: o.Log,
+		proxy: o.Proxy, egress: o.Egress, smtp: o.SMTP, logs: o.Logs, hc: o.Health, audit: o.Audit, log: o.Log,
 		drift: newDriftBoard(), first: true, userns: o.UsernsBase,
 		attest: o.Attest, signer: o.Signer, notices: map[string]bool{},
 		claims: map[string]string{},
@@ -255,6 +258,24 @@ func (r *Reconciler) platformPass(ctx context.Context, first bool) error {
 	}
 	for _, c := range changes {
 
+		if c.Extra {
+
+			r.auditPlatform(ctx, auditlog.ActionRuleRemoved, "rule/"+c.Rule.Comment,
+				map[string]any{"chain": c.Rule.Chain, "reason": "more copies than this release writes"})
+			if !first {
+
+				// At start-up this is the previous release's shape being
+				// replaced. On any later tick nothing the platform does
+				// produces a second copy: somebody added it.
+				r.drift.Record(Drift{
+					Kind:     DriftForeignRule,
+					Detail:   "removed extra copies of " + c.Rule.Comment,
+					Repaired: true,
+					Security: true,
+				})
+			}
+			continue
+		}
 		if !c.Repaired {
 
 			// Written for the first time, typically at start-up: still a
@@ -298,6 +319,8 @@ func (r *Reconciler) platformPass(ctx context.Context, first bool) error {
 		r.drift.Clear(DriftRuleOrder, "")
 	}
 
+	r.checkForeignRules(ctx)
+
 	if err := r.proxy.EnsureEdge(ctx); err != nil {
 
 		return err
@@ -306,6 +329,30 @@ func (r *Reconciler) platformPass(ctx context.Context, first bool) error {
 	// every tenant's active grants, and rendering it once means the proxy is
 	// reloaded once rather than once per tenant.
 	return r.egressPass(ctx)
+}
+
+// checkForeignRules reports live rules the platform did not write (§14.5). The
+// Repaired entries recorded by the platform pass are kept: they are evidence of
+// something that has already been undone, and a later clean tick does not
+// make it not have happened.
+func (r *Reconciler) checkForeignRules(ctx context.Context) {
+
+	foreign, err := r.net.ForeignRules()
+	if err != nil {
+
+		r.log.Error("cannot read the live ruleset for foreign rules", "err", err)
+		return
+	}
+	r.drift.ClearWhere(func(d Drift) bool { return d.Kind == DriftForeignRule && !d.Repaired })
+	for _, f := range foreign {
+
+		detail := f.String()
+		// Never repaired, never removed, for the reason an unbacked rule is not.
+		r.log.Error("SECURITY: a firewall rule the platform did not write; NOT removing it", "detail", detail)
+		r.drift.Record(Drift{Kind: DriftForeignRule, Detail: detail, Security: true})
+		r.auditPlatform(ctx, auditlog.ActionNetpolicyDrift, "chain/"+f.Chain,
+			map[string]any{"foreign": f.Spec, "reason": f.Reason, "v6": f.V6})
+	}
 }
 
 func (r *Reconciler) checkUnbackedRules(ctx context.Context, known map[string]bool, grants map[string]map[string]bool, liveJobs map[string]bool) {
@@ -522,6 +569,13 @@ func (r *Reconciler) specFor(ctx context.Context, t store.Tenant) (driver.Instan
 	// egress network at all, so a hook that honours them gets an immediate
 	// "no route to host" rather than a silent timeout.
 	for k, v := range r.egress.ProxyEnv() {
+
+		env[k] = v
+	}
+	// Where to point PocketBase's mailer when the relay is on (§9.7). The
+	// platform never writes the tenant's mail settings (INV-5); the tenant
+	// copies these into /_/ or reads them from a hook.
+	for k, v := range r.smtp.Env() {
 
 		env[k] = v
 	}

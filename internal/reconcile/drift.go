@@ -21,6 +21,12 @@ const (
 	// grant id is not in that tenant's active set. Never repaired, never
 	// deleted — removing it destroys the evidence.
 	DriftUnbackedRule = "unbacked_rule"
+	// DriftForeignRule is a live rule the platform did not write: untagged in
+	// DOCKER-USER, an untagged INPUT rule admitting a platform bridge, or more
+	// copies of a tagged rule than the platform writes. Reported, never
+	// removed (§14.5). The one exception is a surplus copy of a platform
+	// rule, which the platform pass removes and records here as Repaired.
+	DriftForeignRule = "foreign_rule"
 	// DriftUnbackedEgress is traffic on the egress network from an address no
 	// tenant holds. Same class of signal as an unbacked rule.
 	DriftUnbackedEgress = "unbacked_egress"
@@ -33,6 +39,18 @@ const (
 	// admitting hosts nobody approved — but the finding is kept, because an
 	// entry with no grant behind it is enforcement_without_grant (§14.5).
 	DriftEgressACLTampered = "egress_acl_tampered"
+	// DriftSMTPRelay is a mail relay whose config could not be rendered,
+	// written or reloaded, or whose container could not be kept running.
+	// Approved senders are then not in effect (§9.7).
+	DriftSMTPRelay = "smtp_relay"
+	// DriftSMTPConfigTampered is a relay config found edited outside the
+	// control plane. Regenerated from grants, for the reason the proxy
+	// allowlist is, with the edited copy kept as evidence.
+	DriftSMTPConfigTampered = "smtp_config_tampered"
+	// DriftUnbackedSMTP is a sender the RUNNING relay holds for a tenant with
+	// no active grant for it: enforcement_without_grant (§14.5). Reported,
+	// never silently repaired.
+	DriftUnbackedSMTP = "unbacked_smtp"
 	// DriftRateLimit is an edge that accepted a route without its per-tenant
 	// rate limits, because the running image has no rate_limit handler. A
 	// missing control must be visible, not silent.
@@ -139,6 +157,20 @@ func (b *DriftBoard) Clear(kind, tenantID string) {
 	for k, d := range b.entries {
 
 		if d.Kind == kind && d.TenantID == tenantID {
+
+			delete(b.entries, k)
+		}
+	}
+}
+
+// ClearWhere removes every entry the predicate selects.
+func (b *DriftBoard) ClearWhere(match func(Drift) bool) {
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for k, d := range b.entries {
+
+		if match(d) {
 
 			delete(b.entries, k)
 		}

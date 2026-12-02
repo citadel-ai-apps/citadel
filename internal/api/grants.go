@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -65,95 +66,16 @@ func (s *Server) requestGrant(w http.ResponseWriter, req *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if t.FrozenReason != "" {
+	g, d, err := reconcile.RequestGrant(req.Context(), s.db, s.audit, s.cfg.AppsDomain, actor, t, body.Kind, body.Subject, body.Justification)
+	switch {
 
-		writeErr(w, statusFor(reconcile.ErrFrozen), fmt.Errorf("%w: %s", reconcile.ErrFrozen, t.FrozenReason))
-		return
-	}
-
-	ctx := req.Context()
-	refused, err := store.SubjectWasRefused(ctx, s.db.Reader(), t.ID, body.Kind, body.Subject)
-	if err != nil {
-
-		writeErr(w, statusFor(err), err)
-		return
-	}
-	d := grantpolicy.Classify(
-		grantpolicy.Request{Kind: body.Kind, Subject: body.Subject},
-		grantpolicy.TenantContext{PlatformDomains: []string{s.cfg.AppsDomain}, PreviouslyRefused: refused})
-	if d.Tier == grantpolicy.TierDenied {
-
+	case errors.Is(err, reconcile.ErrNeverGrantable):
 		writeErr(w, http.StatusUnprocessableEntity, fmt.Errorf("api: %s", d.Reason))
 		return
-	}
-	// Tier 3 is break-glass, and break-glass has exactly one door: the
-	// operator endpoint that time-boxes it, notifies the tenant and a second
-	// operator, and enforces review (§14.3). A Tier-3 row created here would
-	// be pending, and an ordinary approval could then open it for days with
-	// none of that.
-	if d.Tier == grantpolicy.TierBreakGlass {
-
-		writeErr(w, http.StatusForbidden, fmt.Errorf(
-			"api: %s is break-glass; a named operator opens it with `citadel breakglass` or from the portal, never as an ordinary grant", body.Kind))
+	case errors.Is(err, reconcile.ErrBreakGlassDoor):
+		writeErr(w, http.StatusForbidden, fmt.Errorf("api: %w", err))
 		return
-	}
-
-	now := time.Now().UTC()
-	g := store.Grant{
-		ID:            store.NewID("g"),
-		TenantID:      t.ID,
-		Kind:          body.Kind,
-		Direction:     grantpolicy.Direction(body.Kind),
-		Subject:       body.Subject,
-		Tier:          d.Tier,
-		Decision:      grantpolicy.DecisionFor(d.Tier),
-		RequestedBy:   actor.ID,
-		RequestedAt:   now,
-		PolicyVersion: d.PolicyVersion,
-		Justification: body.Justification,
-		ExpiresAt:     now.Add(d.TTL),
-	}
-	action := auditlog.ActionGrantRequested
-	if g.Decision == store.DecisionAutoApproved {
-
-		g.DecidedBy = identity.PlatformPrincipal
-		g.DecidedAt = &now
-		action = auditlog.ActionGrantAutoApproved
-	}
-	err = s.db.Tx(ctx, func(tx bun.Tx) error {
-
-		if err := store.InsertGrant(ctx, tx, g); err != nil {
-
-			return err
-		}
-		if _, err := s.audit.Append(ctx, tx, auditlog.Event{
-			ActorID: actor.ID, ActorKind: actor.Kind, TenantID: t.ID,
-			Action:     action,
-			SubjectRef: "grant/" + g.ID,
-			Detail: map[string]any{
-				"kind": g.Kind, "subject": g.Subject, "tier": g.Tier,
-				"decision": g.Decision, "policy_version": g.PolicyVersion,
-			},
-		}); err != nil {
-
-			return err
-		}
-		if g.Decision != store.DecisionPending {
-
-			return nil
-		}
-		// A Tier-2 request that only appears in a queue somebody has to
-		// remember to open is a request that ages. The queue is the operator's
-		// working surface; this is what puts it in front of them.
-		return store.Notify(ctx, tx, store.Notification{
-			TenantID: t.ID, Audience: store.AudienceOperator,
-			Kind: store.NotifyGrantPending, SubjectRef: "grant/" + g.ID,
-			Body: fmt.Sprintf("%s requests %s access to %s. %s",
-				t.Slug, g.Kind, g.Subject, d.Reason),
-		})
-	})
-	if err != nil {
-
+	case err != nil:
 		writeErr(w, statusFor(err), err)
 		return
 	}

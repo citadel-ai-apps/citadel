@@ -21,6 +21,7 @@ type Manifest struct {
 	Version       string         `json:"version"`
 	PocketBase    PBRange        `json:"pocketbase"`
 	Egress        []string       `json:"egress,omitempty"`
+	SMTPSenders   []string       `json:"smtpSenders,omitempty"`
 	Healthcheck   Healthcheck    `json:"healthcheck"`
 	Smoke         []SmokeRequest `json:"smoke,omitempty"`
 }
@@ -158,6 +159,22 @@ func ParseManifest(raw []byte, opt Options) (Manifest, error) {
 		if opt.Refused != nil && opt.Refused(host) {
 
 			return Manifest{}, fmt.Errorf("%w: %s", ErrRefusedSubject, host)
+		}
+	}
+
+	// Senders are always Tier 2 (§14.3), so a declared sender is only ever a
+	// request a human decides; validation refuses what could never be granted.
+	seenSender := make(map[string]bool, len(m.SMTPSenders))
+	for _, sender := range m.SMTPSenders {
+
+		if seenSender[sender] {
+
+			return Manifest{}, fmt.Errorf("%w: smtpSenders names %q twice", ErrManifest, sender)
+		}
+		seenSender[sender] = true
+		if err := ValidateSMTPSender(sender, opt.HostPolicy); err != nil {
+
+			return Manifest{}, err
 		}
 	}
 	return m, nil

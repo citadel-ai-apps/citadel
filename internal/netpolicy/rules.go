@@ -30,6 +30,12 @@ const (
 	// Tagged as a deny so denyPosition puts each tenant's own default deny
 	// above it, with the rest of the per-tenant rules.
 	tagEgressBypass = TagPrefix + " platform deny=egress-bypass"
+	// The SMTP relay's own way out (§9.7): limited to the upstream's TCP port,
+	// and still under the unconditional denies.
+	tagSMTPRelayOut = TagPrefix + " platform deny=smtp-relay-out"
+	// Replies from the relay's manager port to the host. ESTABLISHED only:
+	// the relay can answer the host, never open a connection to it.
+	tagHostProtectSMTPReplies = TagPrefix + " platform host-protect=egress-smtp-replies"
 )
 
 func tagDeny(cidr string) string { return Tag("platform", "deny="+cidr) }
@@ -187,6 +193,16 @@ func dockerUserRules(cfg config.Config) ([]Rule, error) {
 			return nil, err
 		}
 		rules = append(rules, bypass)
+
+		relay, enabled, err := smtpRelayAddr(cfg)
+		if err != nil {
+
+			return nil, err
+		}
+		if enabled {
+
+			rules = append(rules, smtpRelayOutRules(cfg, relay)...)
+		}
 	}
 	for _, cidr := range DeniedRanges {
 
@@ -230,16 +246,134 @@ func egressBypassRule(cfg config.Config) (Rule, error) {
 
 		return Rule{}, err
 	}
-	return Rule{
-		Chain: ChainDockerUser,
-		Spec: []string{
-			"-i", cfg.EgressBridge,
-			"!", "-o", cfg.EgressBridge,
-			"!", "-s", proxy.String(),
-			"-j", "DROP",
+	relay, enabled, err := smtpRelayAddr(cfg)
+	if err != nil {
+
+		return Rule{}, err
+	}
+	return bypassRule(cfg, proxy, relay, enabled), nil
+}
+
+// bypassRule renders the bypass deny. With the relay on, its address is
+// exempt alongside the proxy's — through an iprange match, because a rule has
+// only one -s — and smtpRelayOutRules then narrow what the relay may send.
+func bypassRule(cfg config.Config, proxy, relay netip.Addr, withRelay bool) Rule {
+
+	spec := []string{
+		"-i", cfg.EgressBridge,
+		"!", "-o", cfg.EgressBridge,
+		"!", "-s", proxy.String(),
+	}
+	if withRelay {
+
+		spec = append(spec, "-m", "iprange", "!", "--src-range", relay.String()+"-"+relay.String())
+	}
+	return Rule{Chain: ChainDockerUser, Spec: append(spec, "-j", "DROP"), Comment: tagEgressBypass}
+}
+
+// smtpRelayAddr is the relay's address when the relay is enabled.
+func smtpRelayAddr(cfg config.Config) (netip.Addr, bool, error) {
+
+	if !cfg.SMTPRelayEnabled() || cfg.EgressBridge == "" {
+
+		return netip.Addr{}, false, nil
+	}
+	pool, err := netip.ParsePrefix(cfg.EgressSubnet)
+	if err != nil {
+
+		return netip.Addr{}, false, fmt.Errorf("netpolicy: egress subnet: %w", err)
+	}
+	relay, err := SMTPRelayIP(pool)
+	return relay, err == nil, err
+}
+
+// smtpRelayOutRules confine what the relay may send off the egress bridge to
+// TCP on the upstream's port, and DNS. They are denies, below the bypass and
+// above the unconditional denies, so the relay never gets an ACCEPT that would
+// let it skip the private and metadata ranges (§9.5).
+//
+// DNS is needed because Docker's embedded resolver (127.0.0.11) forwards
+// external queries from the container's own network namespace: they leave the
+// egress bridge with the relay's source address, so a deny here is a relay
+// that cannot resolve its upstream.
+func smtpRelayOutRules(cfg config.Config, relay netip.Addr) []Rule {
+
+	base := []string{"-i", cfg.EgressBridge, "!", "-o", cfg.EgressBridge, "-s", relay.String()}
+	tcpPorts := []string{"-m", "multiport", "!", "--dports", "53," + strconv.Itoa(cfg.SMTPRelay.UpstreamPort)}
+	if cfg.SMTPRelay.UpstreamPort == 53 {
+
+		tcpPorts = []string{"!", "--dport", "53"}
+	}
+	spec := func(tail ...string) []string { return append(append([]string{}, base...), tail...) }
+	return []Rule{
+		{
+			Chain:   ChainDockerUser,
+			Spec:    spec("-p", "udp", "!", "--dport", "53", "-j", "DROP"),
+			Comment: tagSMTPRelayOut,
 		},
-		Comment: tagEgressBypass,
-	}, nil
+		{
+			Chain:   ChainDockerUser,
+			Spec:    spec(append(append([]string{"-p", "tcp"}, tcpPorts...), "-j", "DROP")...),
+			Comment: tagSMTPRelayOut,
+		},
+		{
+			// Neither TCP nor UDP. An untracked packet has no protocol to
+			// match, so it is dropped too.
+			Chain:   ChainDockerUser,
+			Spec:    spec("!", "-p", "tcp", "-m", "conntrack", "!", "--ctproto", "udp", "-j", "DROP"),
+			Comment: tagSMTPRelayOut,
+		},
+	}
+}
+
+// smtpRelayReplyRule lets the relay's replies to the host through the egress
+// bridge's INPUT drop, so the control plane can read the relay's manager port.
+func smtpRelayReplyRule(cfg config.Config, relay netip.Addr) Rule {
+
+	return Rule{
+		Chain: ChainInput,
+		Spec: []string{
+			"-i", cfg.EgressBridge, "-s", relay.String(),
+			"-p", "tcp", "--sport", strconv.Itoa(cfg.SMTPRelay.ManagerPort),
+			"-m", "conntrack", "--ctstate", "ESTABLISHED", "-j", "ACCEPT",
+		},
+		Comment: tagHostProtectSMTPReplies,
+	}
+}
+
+// staleSMTPRules are the shapes a previous relay setting wrote that the current
+// one does not want. Removed by exact spec after the current shapes are in, so
+// the bypass is never absent while it is swapped.
+func staleSMTPRules(cfg config.Config) ([]Rule, error) {
+
+	if cfg.EgressBridge == "" {
+
+		return nil, nil
+	}
+	proxy, err := egressProxy(cfg)
+	if err != nil {
+
+		return nil, err
+	}
+	pool, err := netip.ParsePrefix(cfg.EgressSubnet)
+	if err != nil {
+
+		return nil, fmt.Errorf("netpolicy: egress subnet: %w", err)
+	}
+	relay, err := SMTPRelayIP(pool)
+	if err != nil {
+
+		// Too small for a relay: it could never have been written.
+		return nil, nil
+	}
+	if cfg.SMTPRelayEnabled() {
+
+		return []Rule{bypassRule(cfg, proxy, relay, false)}, nil
+	}
+	// Off: every relay shape goes. The port in the out-rules is whatever the
+	// last setting was, which is not known here, so those are removed by
+	// comment instead (see EnsurePlatformRules).
+	return []Rule{bypassRule(cfg, proxy, relay, true)}, nil
 }
 
 // IntraNetworkRule permits traffic that both enters and leaves one tenant's own
@@ -339,6 +473,26 @@ func EgressAcceptRule(tenantID, grantID string, tenantIP, proxyIP netip.Addr, po
 			"-j", "ACCEPT",
 		},
 		Comment: TenantTag(tenantID, "grant="+grantID),
+	}
+}
+
+// SMTPAcceptRule is the per-grant path from a tenant to the mail relay. The
+// relay still checks the sender against the same grant: this rule decides who
+// may talk to it at all.
+//
+// Tagged via=smtp beside the grant, so a reader of the chain can tell a mail
+// accept from a proxy accept without knowing the relay's address.
+func SMTPAcceptRule(tenantID, grantID string, tenantIP, relayIP netip.Addr, port int) Rule {
+
+	return Rule{
+		Chain: ChainDockerUser,
+		Spec: []string{
+			"-s", tenantIP.String(),
+			"-d", relayIP.String(),
+			"-p", "tcp", "--dport", fmt.Sprint(port),
+			"-j", "ACCEPT",
+		},
+		Comment: TenantTag(tenantID, "grant="+grantID, "via=smtp"),
 	}
 }
 

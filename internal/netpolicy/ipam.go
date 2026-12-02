@@ -52,6 +52,25 @@ func EgressProxyIP(pool netip.Prefix) (netip.Addr, error) {
 	return addr, nil
 }
 
+// SMTPRelayIP is the mail relay's fixed address on the egress subnet (§9.7):
+// the last address below the broadcast. Taken from the top rather than as the
+// next offset so that adding the relay moved no tenant that already held an
+// address at the bottom.
+func SMTPRelayIP(pool netip.Prefix) (netip.Addr, error) {
+
+	if !pool.Addr().Is4() {
+
+		return netip.Addr{}, fmt.Errorf("netpolicy: egress subnet %s is not IPv4", pool)
+	}
+	pool = pool.Masked()
+	size := 1 << (32 - pool.Bits())
+	if size-2 <= egressTenantOffset {
+
+		return netip.Addr{}, fmt.Errorf("netpolicy: egress subnet %s is too small for the smtp relay", pool)
+	}
+	return addOffset(pool.Addr(), size-2), nil
+}
+
 // EgressGatewayIP is the host's own address on the egress bridge.
 //
 // It is the source address the control plane presents when it dials the proxy
@@ -90,6 +109,12 @@ func AllocateEgressIP(pool netip.Prefix, taken []netip.Addr) (netip.Addr, error)
 		return netip.Addr{}, err
 	}
 	held := map[netip.Addr]bool{proxy: true}
+	// Reserved whether or not the relay is enabled, so turning it on later can
+	// never find its address already handed to a tenant.
+	if relay, err := SMTPRelayIP(pool); err == nil {
+
+		held[relay] = true
+	}
 	for _, a := range taken {
 
 		held[a] = true

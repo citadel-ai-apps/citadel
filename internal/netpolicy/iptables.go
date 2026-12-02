@@ -263,6 +263,31 @@ func (i *ipt) removeByComment(chain, comment string, v6 bool) (int, error) {
 	return removed, fmt.Errorf("netpolicy: %s in %s still present after %d deletes", comment, chain, maxDeletes)
 }
 
+// specs reads a chain back as `iptables -S` rule lines ("-A CHAIN ..."): the
+// canonical spec, where -L shows only a summary.
+func (i *ipt) specs(chain string, v6 bool) ([]string, error) {
+
+	bin := ipt4
+	if v6 {
+
+		bin = ipt6
+	}
+	out, err := i.r.run(bin, "-S", chain)
+	if err != nil {
+
+		return nil, err
+	}
+	var rules []string
+	for _, line := range strings.Split(out, "\n") {
+
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "-A ") {
+
+			rules = append(rules, line)
+		}
+	}
+	return rules, nil
+}
+
 // ListedRule is a rule as read back from the live chain.
 type ListedRule struct {
 	Chain   string

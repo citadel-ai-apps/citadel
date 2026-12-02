@@ -178,12 +178,12 @@ func TestALapsedReaffirmationTakesAGrantOutOfEffect(t *testing.T) {
 	}
 }
 
-// D5 is open, so nothing generates a relay ACL or a scoped credential. Saying
-// so is the honest answer; grading it as a bug would page somebody about a
-// capability that was never built.
+// Nothing generates a scoped storage credential yet. Saying so is the honest
+// answer; grading it as a bug would page somebody about a capability that was
+// never built.
 func TestANonEnforcibleKindIsReportedWithoutFailingTheOutcome(t *testing.T) {
 
-	g := grant("g-1", store.GrantSMTPRelay, "smtp.example.com", 2, time.Hour)
+	g := grant("g-1", store.GrantObjectStorage, "bucket/prefix", 2, time.Hour)
 	obs := fullyObserved(nil, nil)
 
 	rows, findings, outcome := diff([]store.Grant{g}, nil, obs, expectation{})
@@ -197,8 +197,134 @@ func TestANonEnforcibleKindIsReportedWithoutFailingTheOutcome(t *testing.T) {
 	}
 	if rows[0].Enforcible {
 
-		t.Fatal("smtp_relay reads as enforcible; this platform cannot enforce one yet")
+		t.Fatal("object_storage reads as enforcible; this platform cannot enforce one yet")
 	}
+}
+
+func smtpRule(tenant, grantID string) netpolicy.Observed {
+
+	r := rule(tenant, grantID)
+	r.Comment += " via=smtp"
+	r.Fields["via"] = "smtp"
+	return r
+}
+
+// With the relay off, an smtp_relay grant is recorded and not enforced, as
+// before D5 was decided.
+func TestSMTPWithTheRelayOffIsNotEnforcible(t *testing.T) {
+
+	g := grant("g-1", store.GrantSMTPRelay, "noreply@acme.com", 2, time.Hour)
+	rows, findings, outcome := diff([]store.Grant{g}, nil, fullyObserved(nil, nil), expectation{})
+	if outcome != store.OutcomeMatch || len(findings) != 1 || findings[0].Kind != FindNoEnforcement || rows[0].Enforcible {
+
+		t.Fatalf("outcome %s, findings %+v, rows %+v", outcome, findings, rows)
+	}
+}
+
+func TestSMTPMatchesWhenTheRelayAndTheRuleAgree(t *testing.T) {
+
+	g := grant("g-1", store.GrantSMTPRelay, "noreply@acme.com", 2, time.Hour)
+	obs := fullyObserved(nil, []netpolicy.Observed{smtpRule("t-1", "g-1")})
+	obs.SMTPReadable, obs.Senders = true, []string{"noreply@acme.com"}
+	obs.Networks = []string{"t-acme", "v2p-egress"}
+
+	rows, findings, outcome := diff([]store.Grant{g}, nil, obs, expectation{
+		TenantID: "t-1", Network: "t-acme", EgressNetwork: "v2p-egress", SMTPEnabled: true,
+	})
+	if outcome != store.OutcomeMatch || len(findings) != 0 {
+
+		t.Fatalf("outcome %s, findings %+v", outcome, findings)
+	}
+	if !rows[0].Enforcible || !rows[0].Enforced {
+
+		t.Fatalf("row = %+v, want enforcible and enforced", rows[0])
+	}
+}
+
+func TestAnApprovedSenderTheRelayDoesNotHoldIsGrantWithoutEnforcement(t *testing.T) {
+
+	g := grant("g-1", store.GrantSMTPRelay, "noreply@acme.com", 2, time.Hour)
+	obs := fullyObserved(nil, []netpolicy.Observed{smtpRule("t-1", "g-1")})
+	obs.SMTPReadable = true
+
+	_, findings, outcome := diff([]store.Grant{g}, nil, obs, expectation{SMTPEnabled: true})
+	if outcome != store.OutcomeGrantWithoutEnforcement {
+
+		t.Fatalf("outcome %s, findings %+v", outcome, findings)
+	}
+}
+
+func TestASenderTheRelayHoldsWithNoGrantIsAnIncident(t *testing.T) {
+
+	g := grant("g-1", store.GrantSMTPRelay, "noreply@acme.com", 2, time.Hour)
+	obs := fullyObserved(nil, []netpolicy.Observed{smtpRule("t-1", "g-1")})
+	obs.SMTPReadable, obs.Senders = true, []string{"noreply@acme.com", "@bank.com"}
+
+	_, findings, outcome := diff([]store.Grant{g}, nil, obs, expectation{SMTPEnabled: true})
+	if outcome != store.OutcomeEnforcementWithoutGrant {
+
+		t.Fatalf("outcome %s, findings %+v", outcome, findings)
+	}
+	found := false
+	for _, f := range findings {
+
+		if f.Kind == FindSMTPSender && f.Subject == "@bank.com" && f.Security {
+
+			found = true
+		}
+	}
+	if !found {
+
+		t.Fatalf("findings %+v do not name @bank.com", findings)
+	}
+}
+
+// A grant recorded before gp-2 named a relay host, not a sender. It stays on the
+// record; nothing can enforce it, so it must not read as a missing rule.
+func TestALegacySMTPSubjectIsNotEnforcible(t *testing.T) {
+
+	g := grant("g-1", store.GrantSMTPRelay, "smtp.example.com", 2, time.Hour)
+	obs := fullyObserved(nil, nil)
+	obs.SMTPReadable = true
+
+	rows, findings, outcome := diff([]store.Grant{g}, nil, obs, expectation{SMTPEnabled: true})
+	if outcome != store.OutcomeMatch || rows[0].Enforcible || len(findings) != 1 || findings[0].Kind != FindNoEnforcement {
+
+		t.Fatalf("outcome %s, rows %+v, findings %+v", outcome, rows, findings)
+	}
+}
+
+// Only an enforcible smtp_relay grant puts a tenant on the egress network.
+func TestTheEgressNetworkNeedsAnEnforcibleGrant(t *testing.T) {
+
+	g := grant("g-1", store.GrantSMTPRelay, "noreply@acme.com", 2, time.Hour)
+	obs := fullyObserved(nil, nil)
+	obs.Networks = []string{"t-acme", "v2p-egress"}
+	exp := expectation{TenantID: "t-1", Network: "t-acme", EgressNetwork: "v2p-egress"}
+
+	_, findings, _ := diff([]store.Grant{g}, nil, obs, exp)
+	if !hasKind(findings, FindNetwork) {
+
+		t.Fatalf("relay off: findings %+v, want a network finding", findings)
+	}
+	exp.SMTPEnabled = true
+	_, findings, _ = diff([]store.Grant{g}, nil, obs, exp)
+	if hasKind(findings, FindNetwork) {
+
+		t.Fatalf("relay on: findings %+v, want no network finding", findings)
+	}
+}
+
+func hasKind(fs []Finding, kind string) bool {
+
+	for _, f := range fs {
+
+		if f.Kind == kind {
+
+			return true
+		}
+	}
+	return false
 }
 
 // A source that could not be read must never be mistaken for a source that said

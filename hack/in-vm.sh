@@ -104,7 +104,7 @@ set -e
 # is the committed hand-off to the control plane — without this the next
 # --delete sync would throw the build away. Harmless when nothing wrote them.
 if [ -z "${PB_VM_NO_SYNC:-}" ]; then
-    for d in pb-hardened edge-caddy rehearse-probe egress-proxy; do
+    for d in pb-hardened edge-caddy rehearse-probe egress-proxy smtp-relay; do
         [ -f "$REPO_ROOT/images/$d/digests.txt" ] || continue
         rsync -a -e "ssh $SSH_OPTS" \
             "$VM_USER@$VM_HOST:$VM_DIR/images/$d/digests.txt" \

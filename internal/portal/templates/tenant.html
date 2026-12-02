@@ -284,6 +284,70 @@
   {{else}}<p class="empty">No outbound access.</p>{{end}}
 </section>
 
+{{with .Mail}}
+<section class="card">
+  <h2>Mail
+    {{if .Enabled}}<span class="badge">platform relay</span>
+    {{else}}<span class="badge warn">not offered on this platform</span>{{end}}</h2>
+  {{if .Enabled}}
+  <p>To send mail, set PocketBase's <em>Settings → Mail</em> to the SMTP server
+    <code>{{.Host}}</code>, port <code>{{.Port}}</code>, with no username or password and TLS off.
+    Hooks can read the same values from <code>CITADEL_SMTP_HOST</code> and <code>CITADEL_SMTP_PORT</code>.
+    The relay only accepts mail from an approved sender, on the envelope and on the
+    <code>From:</code> header, and allows up to {{.RecipientsPerHour}} recipients an hour and
+    {{.MaxRecipients}} per message.</p>
+  {{if .Relay}}
+  <p class="hint">Relayed {{.Relay.Sent}} message(s) to {{.Relay.Recipients}} recipient(s) since the relay started.
+    {{if .Relay.LastRefusal}}Last refusal: <strong>{{label .Relay.LastRefusal}}</strong> {{ago .Relay.LastRefusedAt}}.{{end}}</p>
+  {{end}}
+  {{end}}
+  {{if .Senders}}
+  <table>
+    <thead><tr><th>sender</th><th>state</th><th>expires</th><th></th></tr></thead>
+    <tbody>
+    {{range .Senders}}
+      <tr>
+        <td>{{.Sender}}</td>
+        <td><span class="state {{.State}}">{{label .State}}</span>
+            {{if .Reason}}<br><small>{{.Reason}}</small>{{end}}</td>
+        <td>{{stamp .ExpiresAt}}</td>
+        <td>
+          {{if $.Data.CanDeploy}}
+          {{if eq .State "revoked"}}
+          <form method="post" action="/t/{{$.Data.Tenant.ID}}/grants/{{.GrantID}}/reenable" class="inline">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="tab" value="access">
+            <input name="reason" placeholder="why it's needed again" required>
+            <button type="submit">Re-enable</button>
+          </form>
+          {{else if or (eq .State "approved") (eq .State "pending")}}
+          <form method="post" action="/t/{{$.Data.Tenant.ID}}/grants/{{.GrantID}}/revoke" class="inline">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="tab" value="access">
+            <button type="submit" class="link">revoke</button>
+          </form>
+          {{end}}
+          {{end}}
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}<p class="empty">No senders requested.</p>{{end}}
+  {{if $.Data.CanDeploy}}
+  <form method="post" action="/t/{{$.Data.Tenant.ID}}/smtp-senders" class="inline">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="tab" value="access">
+    <input name="sender" placeholder="noreply@example.com or @example.com" required>
+    <input name="reason" placeholder="what the app sends, and proof you own the domain" required>
+    <button type="submit">Request sender</button>
+  </form>
+  <p class="hint">Every sender needs a named approver. A request can also come from
+    <code>smtpSenders</code> in <code>pbapp.json</code>.</p>
+  {{end}}
+</section>
+{{end}}
+
 <section class="card">
   <h2>Attested access</h2>
   {{if .Access.Notices}}

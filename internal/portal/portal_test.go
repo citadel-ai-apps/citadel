@@ -11,6 +11,8 @@ import (
 
 	"github.com/citadel-ai-apps/citadel/internal/auditlog"
 	"github.com/citadel-ai-apps/citadel/internal/identity"
+	"github.com/citadel-ai-apps/citadel/internal/reconcile"
+	"github.com/citadel-ai-apps/citadel/internal/smtprelay"
 	"github.com/citadel-ai-apps/citadel/internal/store"
 )
 
@@ -72,11 +74,26 @@ func TestEveryTemplateRenders(t *testing.T) {
 		Tab: "ownership",
 	}
 
+	mailView := view
+	mailView.Tab = "access"
+	last := now.Add(-time.Minute)
+	mailView.Mail = &reconcile.MailStatus{
+		Enabled: true, Host: "10.214.0.254", Port: 2525, RecipientsPerHour: 100, MaxRecipients: 50,
+		Senders: []reconcile.MailSender{
+			{Sender: "noreply@acme.com", State: store.DecisionApproved, GrantID: "g-m1", Tier: 2, ExpiresAt: now},
+			{Sender: "@acme.org", State: store.DecisionPending, GrantID: "g-m2", Tier: 2, ExpiresAt: now},
+		},
+		Relay: &smtprelay.TenantStats{Sent: 3, Recipients: 4, LastRefusal: "header_from_not_granted", LastRefusedAt: &last},
+	}
+
 	cases := []struct {
 		name string
 		page page
 		want string
 	}{
+		{"tenant.html mail", page{
+			Title: "demo", Actor: identity.Actor{ID: "person:alice", Kind: identity.KindPerson}, CSRF: "csrf", Data: mailView,
+		}, "<code>10.214.0.254</code>, port <code>2525</code>"},
 		{"login.html", page{Title: "Sign in", Data: map[string]string{"Next": "/t/demo"}}, "Principal"},
 		{"tenants.html", page{
 			Title: "Projects", Actor: identity.Actor{ID: "person:alice", Kind: identity.KindPerson}, CSRF: "csrf",

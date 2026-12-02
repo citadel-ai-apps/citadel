@@ -352,14 +352,17 @@ type tenantView struct {
 	Releases  []store.Release
 	Backups   []store.Backup
 	Egress    []egressRow
-	Transfer  *store.OwnerTransfer
-	History   []identity.OwnerRow
-	Audit     []auditlog.Record
-	Drift     []reconcile.Drift
-	Stats     *driver.Stats
-	DiskUsed  uint64
-	DiskFree  uint64
-	Manifest  string
+	// Mail is the platform relay (§9.7): its settings and this tenant's
+	// senders. Nil outside the access tab.
+	Mail     *reconcile.MailStatus
+	Transfer *store.OwnerTransfer
+	History  []identity.OwnerRow
+	Audit    []auditlog.Record
+	Drift    []reconcile.Drift
+	Stats    *driver.Stats
+	DiskUsed uint64
+	DiskFree uint64
+	Manifest string
 	// Upgrades, Versions and EOL are §12's tenant-facing half: what the tenant
 	// runs, what they could move to, and how long they have before the platform
 	// moves them.
@@ -522,6 +525,10 @@ func (s *Server) tenantPage(w http.ResponseWriter, req *http.Request) {
 
 	case "access":
 		v.Egress = s.egressRows(ctx, t)
+		if mail, err := reconcile.TenantMailStatus(ctx, s.cfg, s.db, s.rec, t.ID); err == nil {
+
+			v.Mail = &mail
+		}
 		v.Access = s.access(req, t)
 
 	case "ownership":
@@ -916,6 +923,58 @@ func (s *Server) revokeGrant(w http.ResponseWriter, req *http.Request) {
 	back(w, req, "/t/"+t.ID, "revoked "+g.Subject+" — re-requesting it later needs a human decision", err)
 }
 
+// requestSender files an smtp_relay grant request for one sender (§9.7). Always
+// Tier 2: the approver sees the justification and decides whether the tenant
+// may send mail the platform's upstream account signs for.
+func (s *Server) requestSender(w http.ResponseWriter, req *http.Request) {
+
+	ctx := req.Context()
+	sess := current(ctx)
+	t, err := s.tenantWithCap(ctx, sess.actor, mux.Vars(req)["id"], identity.CapRequestGrant)
+	if err != nil {
+
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	to := "/t/" + t.ID // the form posts tab=access, and back() lands there
+	sender := strings.ToLower(strings.TrimSpace(req.FormValue("sender")))
+	reason := strings.TrimSpace(req.FormValue("reason"))
+	if reason == "" {
+
+		back(w, req, to, "", errors.New("a sender request needs a reason; the approver sees it"))
+		return
+	}
+	now := time.Now().UTC()
+	existing, err := store.ListGrants(ctx, s.db.Reader(), store.GrantFilter{
+		TenantID: t.ID, Kind: store.GrantSMTPRelay, Subject: sender,
+	})
+	if err != nil {
+
+		back(w, req, to, "", err)
+		return
+	}
+	for _, e := range existing {
+
+		if e.Active(now) || (e.Decision == store.DecisionPending && e.RevokedAt == nil) {
+
+			back(w, req, to, "", fmt.Errorf("%s already has a live grant or a pending request (%s)", sender, e.ID))
+			return
+		}
+	}
+	g, d, err := reconcile.RequestGrant(ctx, s.db, s.audit, s.cfg.AppsDomain, sess.actor, t,
+		store.GrantSMTPRelay, sender, reason)
+	if err != nil {
+
+		if errors.Is(err, reconcile.ErrNeverGrantable) {
+
+			err = errors.New(d.Reason)
+		}
+		back(w, req, to, "", err)
+		return
+	}
+	back(w, req, to, "requested "+g.Subject+": awaiting a named approver", nil)
+}
+
 // reenableGrant asks for a revoked egress host back.
 //
 // §14.7: the revoked row is never un-revoked. This files a fresh request that
@@ -941,7 +1000,7 @@ func (s *Server) reenableGrant(w http.ResponseWriter, req *http.Request) {
 	}
 	gid := mux.Vars(req)["gid"]
 	old, err := store.GetGrant(ctx, s.db.Reader(), gid)
-	if err != nil || old.TenantID != t.ID || old.Kind != store.GrantEgressHost {
+	if err != nil || old.TenantID != t.ID || (old.Kind != store.GrantEgressHost && old.Kind != store.GrantSMTPRelay) {
 
 		back(w, req, to, "", fmt.Errorf("%w: %s", store.ErrGrantNotFound, gid))
 		return

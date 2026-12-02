@@ -43,6 +43,7 @@ func (r *Reconciler) accountabilityPass(ctx context.Context, tenants []store.Ten
 			defer r.attesting.Store(false)
 			r.attestAll(ctx, tenants)
 			r.checkLiveACLOwners(ctx)
+			r.checkLiveRelayOwners(ctx)
 		}()
 	}
 	if r.signer != nil && now.Sub(r.lastAnchor) >= r.cfg.AnchorInterval.D() {
@@ -159,6 +160,92 @@ func (r *Reconciler) checkLiveACLOwners(ctx context.Context) {
 	if !found {
 
 		r.drift.Clear(DriftUnbackedACL, "")
+	}
+}
+
+// checkLiveRelayOwners is checkLiveACLOwners for the mail relay (§9.7): a
+// sender the RUNNING relay admits for an address with no active smtp_relay
+// grant behind it, including rows for tenants that do not exist. Never
+// repaired here; the next render overwrites the relay's config from grants,
+// and this finding is what says it was ever otherwise.
+func (r *Reconciler) checkLiveRelayOwners(ctx context.Context) {
+
+	if !r.smtp.Enabled() {
+
+		return
+	}
+	live, err := r.smtp.LiveConfig(ctx)
+	if err != nil {
+
+		r.log.Warn("cannot read the running mail relay's config", "err", err)
+		return
+	}
+	tenants, err := store.ListTenants(ctx, r.db.Reader())
+	if err != nil {
+
+		r.log.Error("cannot list tenants", "err", err)
+		return
+	}
+	now := time.Now().UTC()
+	backed := map[string]map[string]bool{} // tenant id -> sender
+	ips := map[string]string{}             // tenant id -> egress address
+	for _, t := range tenants {
+
+		if t.DesiredState == store.DesiredDeleted {
+
+			continue
+		}
+		grants, err := r.smtpGrants(ctx, t, now)
+		if err != nil {
+
+			r.log.Error("cannot read smtp grants", "tenant", t.ID, "err", err)
+			return
+		}
+		ips[t.ID] = t.EgressIP
+		for _, g := range grants {
+
+			if backed[t.ID] == nil {
+
+				backed[t.ID] = map[string]bool{}
+			}
+			backed[t.ID][g.Subject] = true
+		}
+	}
+	found := false
+	for _, row := range live.Tenants {
+
+		var unbacked []string
+		for _, snd := range row.Senders {
+
+			if !backed[row.TenantID][snd] {
+
+				unbacked = append(unbacked, snd)
+			}
+		}
+		// A row whose address is not the tenant's own would let one tenant
+		// send as another's senders.
+		addrMismatch := ips[row.TenantID] != row.IP
+		if len(unbacked) == 0 && !addrMismatch {
+
+			continue
+		}
+		found = true
+		detail := fmt.Sprintf("running mail relay admits %d sender(s) for %q at %s with no active grant behind them",
+			len(unbacked), row.TenantID, row.IP)
+		if addrMismatch {
+
+			detail = fmt.Sprintf("running mail relay maps %s to %q, which does not hold that address", row.IP, row.TenantID)
+		}
+		r.log.Error("SECURITY: "+detail, "tenant", row.TenantID, "senders", unbacked)
+		// Fleet-wide, like the proxy's: the tenant is named in the detail so
+		// one Clear retires every entry once the relay holds only grants.
+		r.drift.Record(Drift{Kind: DriftUnbackedSMTP, Detail: detail, Security: true})
+		r.auditPlatform(ctx, auditlog.ActionSMTPUnbacked, "smtp-relay/"+row.TenantID,
+			map[string]any{"senders": len(unbacked), "address": row.IP})
+	}
+	if !found {
+
+		r.drift.Clear(DriftUnbackedSMTP, "")
 	}
 }
 

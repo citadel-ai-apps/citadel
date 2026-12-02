@@ -15,6 +15,7 @@
 #   make edge-image                              # Caddy + rate-limit module, by digest
 #   make egress-image                            # Squid WITH OpenSSL (ssl_bump needs it)
 #   make probe-image                             # FROM-scratch rehearsal probe (§12), by digest
+#   make relay-image                             # FROM-scratch SMTP relay (§9.7), by digest
 
 REGISTRY      ?= 127.0.0.1:5000
 HARDENING_REV ?= 3
@@ -72,7 +73,7 @@ endif
 REPO := $(REGISTRY)/pb-hardened
 TAG  := $(PB_VERSION)-h$(HARDENING_REV)
 
-.PHONY: image image-matrix edge-image egress-image probe-image registry smoke builder
+.PHONY: image image-matrix edge-image egress-image probe-image relay-image registry smoke builder
 
 # The pinned builder. Recreated when it exists but runs anything else, so a
 # host that once had a different BUILDKIT_IMAGE cannot quietly keep it.
@@ -125,6 +126,16 @@ PROBE_REV     ?= 4
 
 probe-image: builder
 	$(call repro_build,$(REGISTRY)/rehearse-probe,r$(PROBE_REV),$(PROBE_DIR)/Containerfile,.,,$(PROBE_DIGESTS),r$(PROBE_REV))
+
+# The SMTP relay (§9.7). FROM scratch like the probe, built from the repo root
+# because it compiles cmd/smtprelay. The control plane resolves its default
+# smtp_relay.image from digests.txt for the host's architecture.
+RELAY_DIR     := images/smtp-relay
+RELAY_DIGESTS := $(RELAY_DIR)/digests.txt
+RELAY_REV     ?= 1
+
+relay-image: builder
+	$(call repro_build,$(REGISTRY)/smtp-relay,r$(RELAY_REV),$(RELAY_DIR)/Containerfile,.,,$(RELAY_DIGESTS),r$(RELAY_REV))
 
 # The egress forward proxy (§9.4). Built rather than pulled because the distro
 # images that are easy to pull are built without OpenSSL, and a Squid without
@@ -376,6 +387,7 @@ images-all:
 	hack/in-vm.sh make edge-image
 	hack/in-vm.sh make egress-image
 	hack/in-vm.sh make probe-image
+	hack/in-vm.sh make relay-image
 
 # One command for the whole test surface. Strictly ordered and strictly serial:
 # the suites share one VM and one daemon, and the red team runs last because it

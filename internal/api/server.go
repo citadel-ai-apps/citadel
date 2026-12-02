@@ -291,6 +291,7 @@ func statusFor(err error) int {
 		errors.Is(err, pkgvalidate.ErrNonJS),
 		errors.Is(err, pkgvalidate.ErrRange),
 		errors.Is(err, pkgvalidate.ErrEgressPolicy),
+		errors.Is(err, pkgvalidate.ErrSMTPSender),
 		errors.Is(err, pkgvalidate.ErrRefusedSubject),
 		errors.Is(err, pkgvalidate.ErrNoSupportedRuntime),
 		errors.Is(err, reconcile.ErrIncompatible),

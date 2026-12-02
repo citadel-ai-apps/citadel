@@ -17,6 +17,7 @@ const (
 	FindNoEnforcement = "no_enforcement_path"
 	FindNetwork       = "network"
 	FindMount         = "mount"
+	FindSMTPSender    = "smtp_sender"
 )
 
 // expectation is the shape the platform gives every tenant container, which no
@@ -30,6 +31,11 @@ type expectation struct {
 	EgressNetwork string
 	// Mounts maps each permitted destination to its mode.
 	Mounts map[string]string
+	// SMTPEnabled says the mail relay is on, so smtp_relay grants are
+	// enforcible and put the tenant on the egress network (§9.7).
+	SMTPEnabled bool
+	// PlatformDomains decide which smtp_relay subjects are senders.
+	PlatformDomains []string
 }
 
 // diff compares what the host is doing against what was authorised.
@@ -45,6 +51,7 @@ func diff(grants []store.Grant, lapsed map[string]bool, obs Observed, exp expect
 
 	active := map[string]store.Grant{} // grant id -> grant
 	allowed := map[string]string{}     // subject -> grant id, egress hosts only
+	senders := map[string]string{}     // subject -> grant id, enforcible smtp senders only
 	out := make([]Granted, 0, len(grants))
 	for _, g := range grants {
 
@@ -52,7 +59,7 @@ func diff(grants []store.Grant, lapsed map[string]bool, obs Observed, exp expect
 			ID: g.ID, Kind: g.Kind, Direction: g.Direction, Subject: g.Subject,
 			Tier: g.Tier, State: g.State(now), DecidedBy: g.DecidedBy,
 			DecidedAt: g.DecidedAt, ExpiresAt: g.ExpiresAt,
-			Enforcible: enforcible(g.Kind),
+			Enforcible: enforcible(g, exp),
 		}
 		// A grant awaiting re-affirmation after a transfer is not an input to
 		// enforcement, exactly like an expired one: it stops being an input
@@ -64,6 +71,10 @@ func diff(grants []store.Grant, lapsed map[string]bool, obs Observed, exp expect
 			if g.Kind == store.GrantEgressHost {
 
 				allowed[g.Subject] = g.ID
+			}
+			if g.Kind == store.GrantSMTPRelay && enforcible(g, exp) {
+
+				senders[g.Subject] = g.ID
 			}
 
 		} else if lapsed[g.ID] {
@@ -78,6 +89,11 @@ func diff(grants []store.Grant, lapsed map[string]bool, obs Observed, exp expect
 	for _, h := range obs.Reachable {
 
 		reachable[h] = true
+	}
+	loadedSender := map[string]bool{}
+	for _, snd := range obs.Senders {
+
+		loadedSender[snd] = true
 	}
 	ruleGrants := map[string]bool{}
 	known := map[string]bool{}
@@ -129,7 +145,7 @@ func diff(grants []store.Grant, lapsed map[string]bool, obs Observed, exp expect
 		hasEgress := false
 		for _, g := range active {
 
-			if g.Kind == store.GrantEgressHost {
+			if g.Kind == store.GrantEgressHost || (g.Kind == store.GrantSMTPRelay && enforcible(g, exp)) {
 
 				hasEgress = true
 			}
@@ -177,6 +193,21 @@ func diff(grants []store.Grant, lapsed map[string]bool, obs Observed, exp expect
 		}
 	}
 
+	// The same on the relay side: a sender the running relay admits for this
+	// tenant with no active grant behind it is mail the platform would sign
+	// for on nobody's authority.
+	for _, snd := range obs.Senders {
+
+		if _, ok := senders[snd]; !ok {
+
+			findings = append(findings, Finding{
+				Kind: FindSMTPSender, Subject: snd, Where: "smtp relay config",
+				Detail:   "the running mail relay admits this sender with no active grant authorising it",
+				Security: true,
+			})
+		}
+	}
+
 	for _, p := range obs.PublishedPort {
 
 		// A published tenant port is a DNAT rule and a route around the host
@@ -193,7 +224,7 @@ func diff(grants []store.Grant, lapsed map[string]bool, obs Observed, exp expect
 
 		switch {
 
-		case !enforcible(g.Kind):
+		case !enforcible(g, exp):
 			findings = append(findings, Finding{
 				Kind: FindNoEnforcement, GrantID: id, Subject: g.Subject,
 				Where: "none",
@@ -201,7 +232,14 @@ func diff(grants []store.Grant, lapsed map[string]bool, obs Observed, exp expect
 					"that puts one into effect; it is recorded and expiring, not enforced", g.Kind),
 			})
 
-		case obs.ProxyReadable && !inEffect(g.Subject, reachable):
+		case g.Kind == store.GrantSMTPRelay && obs.SMTPReadable && !loadedSender[g.Subject]:
+			findings = append(findings, Finding{
+				Kind: FindSMTPSender, GrantID: id, Subject: g.Subject,
+				Where:  "smtp relay config",
+				Detail: "approved, but the running mail relay does not admit this sender",
+			})
+
+		case g.Kind == store.GrantEgressHost && obs.ProxyReadable && !inEffect(g.Subject, reachable):
 			findings = append(findings, Finding{
 				Kind: FindEgressHost, GrantID: id, Subject: g.Subject,
 				Where:  "egress proxy allowlist",
@@ -219,7 +257,14 @@ func diff(grants []store.Grant, lapsed map[string]bool, obs Observed, exp expect
 
 	for i := range out {
 
-		out[i].Enforced = reachable[out[i].Subject] && active[out[i].ID].ID != ""
+		isActive := active[out[i].ID].ID != ""
+		switch out[i].Kind {
+
+		case store.GrantSMTPRelay:
+			out[i].Enforced = out[i].Enforcible && isActive && loadedSender[out[i].Subject] && ruleGrants[out[i].ID]
+		default:
+			out[i].Enforced = reachable[out[i].Subject] && isActive
+		}
 	}
 	return out, findings, outcome(findings)
 }

@@ -57,7 +57,7 @@ the invariant.
 | **INV-12** | **Tenant containers publish no host ports.** Ingress happens because the edge proxy joins the tenant's network. | Every published port is a DNAT rule, a chance to bind `0.0.0.0`, and a path that bypasses host `INPUT` rules. |
 | **INV-13** | **`DOCKER-USER` only filters routed traffic.** Container-to-host traffic lands in `INPUT`; host protection needs explicit `INPUT` rules. | The most commonly missed gap in "block container egress" recipes. |
 | **INV-14** | **`HTTP_PROXY`/`HTTPS_PROXY` are ergonomics, not enforcement.** The netfilter DROP is the boundary. | Cooperative hooks honour them; hostile hooks open raw sockets. |
-| **INV-15** | **Never, for a tenant container**: mount `/var/run/docker.sock`; `--privileged`; `--network=host` or any host namespace; `--cap-add` of anything; a device. **Never, for the daemon**: `--ip-forward-no-drop`. Platform containers add only what they document: the edge `NET_BIND_SERVICE`, the egress proxy `CHOWN SETUID SETGID DAC_OVERRIDE`. | Each one alone voids the model. A tenant container found with any of them is security drift. |
+| **INV-15** | **Never, for a tenant container**: mount `/var/run/docker.sock`; `--privileged`; `--network=host` or any host namespace; `--cap-add` of anything; a device. **Never, for the daemon**: `--ip-forward-no-drop`. Platform containers add only what they document: the edge `NET_BIND_SERVICE`, the egress proxy `CHOWN SETUID SETGID DAC_OVERRIDE`, the SMTP relay nothing. | Each one alone voids the model. A tenant container found with any of them is security drift. |
 | **INV-16** | **A manifest declaration is a request, never a grant.** Proxy ACLs, relay ACLs and storage credentials are generated from the `access_grant` table only (§14.2). | The manifest is tenant-controlled input; enforcing from it lets a tenant grant itself access with no approver, expiry or record. |
 | **INV-17** | **Every tenant has exactly one accountable owner principal at all times.** Never null, never inferred, and an active principal. "At most one" is a SQL index; "at least one" is enforced at the single code path that moves an owner seat, inside the same transaction, and checked fleet-wide on every accountability pass. Transfer is two-party and audited; suspending a principal cancels its open offers and never orphans a tenant; principals are never deleted. | "Who owns this instance, and who owned it in March?" must always be answerable. |
 | **INV-18** | **The audit log is append-only and hash-chained. Nothing updates or deletes an audit row — including tenant deletion.** Triggers refuse `UPDATE` and `DELETE`, and recursive triggers are on so `INSERT OR REPLACE` cannot delete around them. Audit retention outlives data retention. | The record of who authorised access to data must survive the data. |
@@ -79,19 +79,19 @@ holding. A change that moves one of these moves the row with it.
 | INV-4 | `ErrDowngrade`; `backup.Restore` pb_version guard; forced restore leaves the instance stopped; failed rollback stops and quarantines; `PinRuntime`; a container with a new start time gets the data-plane check before Ping alone can keep it healthy (`probeTimes.forContainer`) | `DriftUpgradeStuck`; digest guard; `TestProbeHistoryDoesNotSurviveARecreate` |
 | INV-5 | no management client exists; `health` makes only verification calls (health path, `auth-refresh`, the tenant's own smoke set); the probe key rides only on the first two (`health.WithProbeKey`), and the probe hook is a file, not an API call | `TestProbeKeyOnlyOnPlatformProbes` |
 | INV-6 | process-local claim + `upgrade_job` row + instance lock; digest guard on deploy | `claim_test.go` |
-| INV-7 | `internal: true` networks with IPv6 off; `DeniedRanges`/`DeniedRangesV6`; Squid `v2p_blocked_dst` | netprobe 01–04, 08, 11 |
+| INV-7 | `internal: true` networks with IPv6 off; `DeniedRanges`/`DeniedRangesV6`; Squid `v2p_blocked_dst`; the relay's way out is denies only (`smtpRelayOutRules`) | netprobe 01–04, 08, 11, 16 |
 | INV-8 | `proxyctl` host matchers only | acceptance `controlplane.sh` (every request by `Host`) |
 | INV-9 | `Driver.Snapshot` is the only exec, fixed binary, validated name | red-team `escape-battery` |
 | INV-10 | ext4 loop mount; `hostfs.CheckLocal` at start-up | — |
 | INV-11 | `digestGuard` on every start path; `running_digest`; only `Upgrade` and `PinRuntime` move the digest | `DriftDigest` + `instance.digest_drift.detected` |
 | INV-12 | `PortBindings: {}`, no `ExposedPorts`; posture diff recreates | `DriftPosture`; attestation `published_port` |
-| INV-13 | `INPUT -i br-t-+ -j DROP` (v4 and v6) re-asserted every tick | netprobe 02, 14 |
-| INV-14 | per-tenant DROP and proxy-only accept in `DOCKER-USER` | netprobe 11 |
-| INV-15 | `CapDrop: ALL`, no `CapAdd`/`Privileged`/host modes; start-up refuses `--ip-forward-no-drop` | `DriftPosture`; netprobe 00; attestation network/mount findings |
-| INV-16 | `enforceableGrants` from `access_grant` only; Tier-3 only via break-glass, opened, held, closed and reviewed only by a person with the operator flag; Tier-2 decided by a named person within the expiry ceiling; the portal has no Tier-2 decision route | red-team `grant-forge`, `tier2-probe`, `breakglass-silent`; portal `TestPortalDecidesNoGrantAndOpensNoBreakglassForTheUnnamed`, `TestPlatformNeverHoldsBreakglass` |
+| INV-13 | `INPUT -i br-t-+ -j DROP` (v4 and v6) re-asserted every tick | netprobe 02, 14; `ForeignRules` (an untagged INPUT accept for a platform bridge) |
+| INV-14 | per-tenant DROP and per-grant proxy and relay accepts in `DOCKER-USER`; `CITADEL_SMTP_*` are ergonomics like `HTTP_PROXY` | netprobe 11, 16 |
+| INV-15 | `CapDrop: ALL`, no `CapAdd`/`Privileged`/host modes; start-up refuses `--ip-forward-no-drop`; the relay is recreated if it gains any (`smtpctl.staleReason`) | `DriftPosture`; netprobe 00, 16; attestation network/mount findings |
+| INV-16 | `enforceableGrants` from `access_grant` only, for the proxy allowlist and the relay's senders (`smtpGrants`); `smtpSenders` and the portal's sender form file Tier-2 requests only; Tier-3 only via break-glass, opened, held, closed and reviewed only by a person with the operator flag; Tier-2 decided by a named person within the expiry ceiling; the portal has no Tier-2 decision route | red-team `grant-forge`, `tier2-probe`, `breakglass-silent`; portal `TestPortalDecidesNoGrantAndOpensNoBreakglassForTheUnnamed`, `TestPlatformNeverHoldsBreakglass` |
 | INV-17 | `one_owner_per_tenant` index; `identity.replaceOwner` | `checkOwners` → `DriftOwnerless`; red-team `orphan-owner` |
 | INV-18 | `audit_event`/`audit_anchor` triggers; `recursive_triggers(ON)`; `Append` needs a transaction | `audit verify`; signed anchors; red-team `audit-tamper` |
-| INV-19 | `attest.observe` reads iptables, the running proxy and `docker inspect` | attestation outcome; freeze; `egress.acl.tampered`; `egress.acl.unbacked` |
+| INV-19 | `attest.observe` reads iptables, the running proxy, the running relay's manager and `docker inspect`; `netpolicy.ForeignRules` reads every rule, tagged or not | attestation outcome; freeze; `egress.acl.tampered`; `egress.acl.unbacked`; `smtp.config.tampered`; `smtp.config.unbacked`; `foreign_rule` |
 | INV-20 | `safesqlite` (`immutable=1`, single-file VFS); `pbsnap` in-sandbox | `safesqlite` and `pbauth` tests |
 
 ---
@@ -318,6 +318,7 @@ Everything else (binary, entrypoint, flags, `pb_data`, network) is platform-owne
   "version": "1.4.0",
   "pocketbase": { "min": "0.28.0", "max": "0.30.x" },
   "egress": ["api.stripe.com", "hooks.slack.com"],
+  "smtpSenders": ["noreply@my-app.com"],
   "healthcheck": { "path": "/api/health", "expectStatus": 200 },
   "smoke": [
     { "method": "GET", "path": "/api/collections/posts/records", "expectStatus": 200 }
@@ -331,6 +332,8 @@ Everything else (binary, entrypoint, flags, `pb_data`, network) is platform-owne
   no outbound path at all. Each entry raises a grant request (§14.2), and only approved
   grants reach the proxy allowlist. Tier-2 hosts deploy as `pending` rather than blocking the
   release.
+- `smtpSenders` is a request too: each entry (`local@domain`, or `@domain` for every mailbox
+  on it) files a Tier-2 `smtp_relay` request (§9.7, §14.3). The deploy never waits for one.
 - `smoke` requests are replayed after deploys and during upgrade rehearsal (§12).
 
 ### Validation rules
@@ -351,6 +354,9 @@ The upload is rejected with a specific, human-readable error naming the offendin
   suffix (`*.co.uk`, `*.github.io`), reserved TLDs (`.internal`, `.local`, `.test` and the
   like) and platform domains are all refused. Names are not resolved here: denied ranges are
   refused by the proxy on every connection (§9.5);
+- an `smtpSenders` entry is not a sender: anything but lowercase `local@domain` or `@domain`,
+  a local part outside `a-z 0-9 . _ + -`, a wildcard, or a domain that fails the `egress`
+  host rules (platform domains included, so no tenant mails as the platform);
 - the range intersects no supported runtime version.
 
 An `egress` entry this tenant previously had denied or revoked is never auto-granted,
@@ -726,8 +732,8 @@ tenant container ──▶ egress-proxy:3128 ──▶ internet
    `docker network connect` reports success and does nothing. A first grant or last
    revocation therefore recreates the container.
 2. Per-tenant `DOCKER-USER` rules: one accept per active grant from the tenant's address to
-   the proxy port, each tagged with its grant id, above a drop for everything else from that
-   tenant.
+   the proxy port (or, for an `smtp_relay` grant, the relay's port, §9.7), each tagged with
+   its grant id, above a drop for everything else from that tenant.
 3. The proxy (Squid) maps **source IP → tenant → allowed domains**, generated from **active
    grants** only (INV-16). It filters TLS on the CONNECT target *and* the ClientHello SNI,
    with **no MITM** and no certificates injected into tenants.
@@ -787,9 +793,13 @@ these ranges, so accepts must sit above the denies. The `DOCKER-USER` shape, top
       --ctorigdstport <edge_port> -j ACCEPT                     # platform ingress
 2. -i br-t-<slug> -o br-t-<slug> -s <edge_ip> -d <tenant_ip>
       -p tcp --dport 8090 -m conntrack --ctstate NEW -j ACCEPT   # per tenant, tagged
-3. -s <tenant_ip> -d <proxy_ip> -p tcp --dport 3128 -j ACCEPT   # per grant, tagged
+3. -s <tenant_ip> -d <proxy_ip> -p tcp --dport 3128 -j ACCEPT   # per egress grant, tagged
+3a. -s <tenant_ip> -d <relay_ip> -p tcp --dport 2525 -j ACCEPT  # per smtp grant, tagged via=smtp
 4. -s <tenant_ip> -j DROP                                       # per tenant with a grant, tagged
-5. -i <egress_bridge> ! -o <egress_bridge> ! -s <proxy_ip> -j DROP
+5. -i <egress_bridge> ! -o <egress_bridge> ! -s <proxy_ip>
+      [-m iprange ! --src-range <relay_ip>-<relay_ip>] -j DROP  # relay exempt while it is on
+5a. -i <egress_bridge> ! -o <egress_bridge> -s <relay_ip> ! -p tcp -j DROP
+5b. -i <egress_bridge> ! -o <egress_bridge> -s <relay_ip> -p tcp ! --dport <upstream_port> -j DROP
 6. the unconditional denies above
 ```
 
@@ -812,6 +822,13 @@ these ranges, so accepts must sit above the denies. The `DOCKER-USER` shape, top
   (found by `test/netprobe/08` and `11`). It matches on the outbound interface, so
   tenant→proxy traffic is unaffected. A missing deny is reinserted above the first platform
   deny, never at the top of the chain, where it would precede rule 1.
+- **Rules 5a–5c**: the relay's own way out is TCP to the upstream's port plus DNS (UDP and
+  TCP 53), and it gets it through denies rather than an accept, so the unconditional denies
+  still apply to it. DNS is needed because Docker's embedded resolver (127.0.0.11) forwards
+  external queries from the container's own netns, with the relay's source address; like the
+  proxy, this needs the daemon's resolver to be public (a private one stays denied). Rule 5
+  is written with or without the relay exemption by the current setting, and the other shape
+  is removed once the wanted one is in.
 - Rule **order** is asserted programmatically (`test/netprobe/05-rule-ordering.sh`), not just
   presence.
 
@@ -826,6 +843,69 @@ these ranges, so accepts must sit above the denies. The `DOCKER-USER` shape, top
   carries **the grant ID** too, so it can be traced, diffed and garbage-collected. The edge
   accept is tagged `intra-network=edge`; platform rules are tagged `platform …`. Attestation reads this tag (§14.5). A tagged rule with no
   matching grant is an incident, not drift.
+- A rule the platform did not write is an incident too, and the tag alone cannot show it:
+  `-C` finds the platform's own copy and is satisfied by it, and every tagged-rule check skips
+  untagged rules. Every tick `ForeignRules` reads `iptables -S` (v4, and v6 where the chain
+  exists) and reports `foreign_rule` for: any untagged `DOCKER-USER` rule but Docker's bare
+  `-j RETURN`; an untagged `INPUT` rule admitting traffic from a platform bridge (INV-13); a
+  platform comment present more often than this release writes it, or one it never writes;
+  and a second copy of a tenant or rehearsal comment. These are reported and left in place.
+  The only extras removed are surplus copies of platform rules, which the platform pass already
+  replaces. Those are recorded as a repaired `foreign_rule`, except at start-up, where they
+  are the previous release's rule shapes.
+
+### 9.7 SMTP relay (D5)
+
+Tenants send mail through one platform relay, never directly. PocketBase's mailer dials the
+SMTP host itself and ignores `HTTP_PROXY`, so the egress proxy cannot carry it, and a tenant
+that could reach any SMTP server would make the platform a spam relay.
+
+```
+tenant PocketBase ──▶ citadel-smtp:2525 ──▶ platform upstream (STARTTLS/implicit TLS, AUTH)
+        │
+        └──▶ any other SMTP host: DROP
+```
+
+- **One upstream, defined by the platform** (`smtp_relay` in the config: host, port, TLS mode,
+  username, a password file under `control/` readable by its owner only, and the limits). Unset
+  `upstream_host` and the relay is off: `smtp_relay` grants are then recorded and expiring, not
+  enforced, and the attestation says so. There is an example config in the README under
+  [Outbound mail](../README.md#outbound-mail-optional).
+- **The relay holds the credentials; tenants never see them.** It runs as a platform container
+  (`runc`, FROM scratch, non-root, no capabilities, read-only rootfs) on the egress network at
+  the subnet's last usable address, which the allocator never hands out. The control plane copies
+  the password into the relay's own config directory, `0400` to the relay's UID, mounted
+  read-only. The rendered `relay.json` carries no password.
+- **Tenants inherit it by pointing PocketBase at it.** The tenant sets `/_/` → Settings → Mail to
+  the relay's address and port, no username, TLS off. The platform never writes those settings
+  (INV-5): every container gets `CITADEL_SMTP_HOST`/`CITADEL_SMTP_PORT` as ergonomics (INV-14),
+  and the portal shows the values. The relay offers neither AUTH nor STARTTLS. It identifies the
+  tenant by its source address, as the proxy does.
+- **Each `smtp_relay` grant is one sender**: `noreply@acme.com`, or `@acme.com` for every mailbox
+  on that domain (not its subdomains). Always Tier 2. A sender on a platform domain is Tier 0.
+  Grants recorded before policy `gp-2` named a relay host; they enforce nothing.
+- **What the relay checks, per message:**
+  - the source address is a tenant with an active grant (`554` otherwise);
+  - `MAIL FROM` is one of its granted senders (`550`);
+  - `From:`, `Sender:`, `Resent-From:` and `Resent-Sender:` are too, with exactly one `From:`;
+  - recipients per message, message size, and recipients per sliding hour per tenant (`450`
+    over the limit). The hour is in memory, so a relay restart resets it;
+  - concurrent sessions per tenant.
+
+  It adds `X-Citadel-Tenant: <id>` and refuses a message that already carries one. There is no
+  queue: a message is accepted only once the upstream accepts it, and the upstream's refusal is
+  passed back.
+- **Enforcement** follows the egress pattern: one grant-tagged accept (`via=smtp`) per active
+  grant from the tenant to the relay's port (§9.5, 3a). A first grant puts the tenant on the
+  egress network. The relay config is rendered from active grants on every tick and reloaded on
+  SIGHUP. An edit made outside the control plane is kept under `audit/evidence/` and regenerated
+  (`smtp.config.tampered`). Where `br_netfilter` is not loaded, same-bridge traffic never meets
+  the accept. The relay's own address check is then the boundary, as the proxy's source ACL is
+  for §9.4.
+- **Attestation** reads the running relay's manager port (`2526`, answering only the host's
+  address on the egress bridge), not the file. A sender it admits with no active grant is
+  `enforcement_without_grant` (`unbacked_smtp`). An approved sender it does not admit is
+  `grant_without_enforcement`.
 
 ---
 
@@ -1105,6 +1185,9 @@ non-zero otherwise. The suite covers:
 - `symlink-swap`: tenant code re-pointing `pb_data` while a live backup reads it;
 - `tier2-kinds` (packages in `test/redteam/tier2-probe/`): Tier-2 kinds land pending, and no
   kind but `egress_host` opens egress;
+- the SMTP relay: a pending `smtp_relay` grant writes no rule, an approved one a grant-tagged
+  accept to the relay and nothing else; a tenant without one cannot reach the relay, and no
+  tenant reaches any other SMTP host (`test/netprobe/16-smtp-relay.sh`);
 - audit anchors: the chain head is signed and copied out where it can be replicated;
 - the accountability probes: `grant-forge` (INV-16), `grant-revive` (§14.7),
   `expired-grant`, `unbacked-rule` and `unbacked-acl` (INV-19), `audit-tamper` (INV-18), `breakglass-silent`
@@ -1121,8 +1204,9 @@ It gates every hardening rev. Re-run it after any Docker upgrade or firewall-bac
 ### 13.4 Tenant-facing policy limits
 
 Tenant-configurable SMTP and S3 settings would turn the platform into a spam relay and an
-exfiltration channel, and the egress proxy covers only HTTP(S). Whatever D5 decides, both are
-Tier-2 grant kinds (`smtp_relay`, `object_storage`).
+exfiltration channel, and the egress proxy covers only HTTP(S). Both are Tier-2 grant kinds
+(`smtp_relay`, `object_storage`). Mail goes through the platform relay, with the platform's
+upstream and one approved sender per grant (§9.7, D5). Object storage enforces nothing yet.
 
 ---
 
@@ -1178,7 +1262,7 @@ A **grant** authorises one capability crossing the sandbox boundary, in either d
 | Kind | Subject | Notes |
 |---|---|---|
 | `egress_host` | an FQDN | the §9.4 proxy allowlist entry |
-| `smtp_relay` | relay + from-addresses | outside the HTTP proxy's coverage (§13.4) |
+| `smtp_relay` | one sender: `local@domain` or `@domain` | through the platform relay (§9.7) |
 | `object_storage` | bucket + prefix | platform-provisioned, scoped credentials |
 | `custom_domain` | a hostname | needs proof of control (§10) |
 | `oauth_provider` | an external IdP | the login flow needs egress to it |
@@ -1318,10 +1402,12 @@ diffs it against `access_grant`. It observes:
 - the networks the container is attached to;
 - every `DOCKER-USER` and `INPUT` rule carrying the tenant's tag (§9.6);
 - the egress ACL **as loaded in the running proxy** (§9.4);
+- the senders **as loaded in the running mail relay** (§9.7);
 - bind mounts, published ports (must be none) and the running image digest.
 
-Only `egress_host` has host state to observe. The report lists every other kind as recorded
-but not enforced: SMTP relay and storage because nothing enforces them yet (D5), and
+`egress_host` and, while the relay is on, `smtp_relay` have host state to observe: the
+proxy's loaded allowlist and the relay's loaded senders (§9.7). The report lists every other
+kind as recorded but not enforced: storage because nothing enforces it yet, and
 `operator_data_access` and `support_impersonation` because the portal enforces them on each
 request, which leaves nothing on the host to read back.
 
@@ -1341,8 +1427,9 @@ that belong to no tenant with an active egress grant (`egress.acl.unbacked`), an
 reference copy the `squid.conf` tamper check compares against survives a restart, so an
 edit made while the control plane was down is reported like any other.
 
-Auto-removing an extra rule would destroy the evidence. The proxy allowlist is the one
-exception, because a proxy cannot be left admitting a host nobody granted: a hand-edited
+Auto-removing an extra rule would destroy the evidence. The proxy allowlist and the relay's
+sender config are the exceptions, because neither can be left admitting something nobody
+granted (the relay's is handled the same way, §9.7): a hand-edited
 `squid.conf` is regenerated from grants on the next tick, but the edited copy is first kept
 under `audit/evidence/` and the regeneration is audited as `egress.acl.tampered`. An operator removes it by hand only
 after recording the chain, the audit segment, the grant rows and the signed reports, and only
@@ -1355,7 +1442,7 @@ Tenant  acme  ·  attested 2026-03-04T11:02:17Z  ·  outcome: match
 
 Can reach outside its sandbox:
   api.stripe.com      grant g-4f21  approved by dana@  2026-01-12  expires 2027-01-12
-  smtp relay (100/h)  grant g-51aa  approved by dana@  2026-02-01  expires 2026-08-01
+  mail as noreply@acme.com  grant g-51aa  approved by dana@  2026-02-01  expires 2026-08-01
   nothing else
 
 Platform principals with standing access to its data:  none
@@ -1433,17 +1520,19 @@ failed rehearsals and backup age.
 
 - runtime and posture: `digest`, `posture`, `thrashing` (a tenant whose data no longer fits
   its memory limit, §8.3);
-- network: `missing_rule`, `rule_order`, `missing_route`, `rate_limit`, `egress_acl`;
+- network: `missing_rule`, `rule_order`, `missing_route`, `rate_limit`, `egress_acl`,
+  `smtp_relay`;
 - data and upgrades: `backup_failed`, `upgrade_rollback`, `upgrade_stuck`,
   `rehearsal_residue`, `orphan_dir`;
 - accountability: `ownerless`;
 - the security findings, never auto-remediated — `enforcement_without_grant` in its forms
-  `unbacked_rule`, `unbacked_egress` and `unbacked_acl`.
+  `unbacked_rule`, `foreign_rule`, `unbacked_egress`, `unbacked_acl` and `unbacked_smtp`.
 
 An egress allowlist edited outside the control plane (`egress_acl_tampered`, audited as
-`egress.acl.tampered`) is flagged too. It
-is the one security finding that is remediated, because the proxy cannot keep admitting a
-host nobody granted. The edited copy is kept as evidence first (§14.5).
+`egress.acl.tampered`) is flagged too, as is a relay config edited the same way
+(`smtp_config_tampered`, `smtp.config.tampered`). These are the security findings that are
+remediated, because neither the proxy nor the relay can keep admitting something nobody
+granted. The edited copy is kept as evidence first (§14.5).
 
 ---
 
@@ -1497,9 +1586,10 @@ acceptance suites under `test/acceptance/` must still pass before anything start
   `custom_domain` grant. Multi-host is a different scheduling problem and splits the audit
   chain (D14a).
 
-The `smtp_relay`, `object_storage`, `custom_domain`, `oauth_provider`, `log_access` and
-`backup_export` grants are requested, decided, expiring and attested, but nothing yet enforces
-them (D5). The attestation says so explicitly.
+The `object_storage`, `custom_domain`, `oauth_provider`, `log_access` and `backup_export`
+grants are requested, decided, expiring and attested, but nothing yet enforces them. The
+attestation says so explicitly. `smtp_relay` is enforced through the relay (§9.7) once the
+platform configures an upstream.
 
 ---
 
@@ -1513,6 +1603,7 @@ them (D5). The attestation says so explicitly.
 | D2 | Tenant containers run under gVisor (`runsc`); platform containers stay on `runc`. |
 | D3 | `userns-remap` is on, enabled before first production use; data dirs are chowned to `base+10001`. |
 | D4 | Quota is a loopback ext4 image per tenant, not XFS project quotas. |
+| D5 | Tenant mail goes through one platform relay. The platform defines the upstream SMTP and its credentials; each tenant's PocketBase points at the relay, never at an SMTP server, and may send only as senders it holds a Tier-2 `smtp_relay` grant for, within per-tenant limits (§9.7). Object storage stays a Tier-2 kind that enforces nothing yet. |
 | D6 | Control-plane identity is the control plane's own store (argon2id portal passwords, sha256-hashed API tokens, signed session cookies), not a dedicated PocketBase and never a tenant's (INV-5). |
 | D7 | Tenants get their PocketBase admin UI at `/_/`, rate-limited separately from `/api/` (§10). The owner, or anyone holding `admin`, opens it from the portal with their portal login (§8.4): no PocketBase password is handed out or stored. |
 | D9 | Resource defaults are 1 CPU / 256 MiB / 2 GiB, configurable (`default_cpus`, `default_mem_mib`, `default_disk_mib`) and overridable per tenant at create. |
@@ -1528,7 +1619,6 @@ them (D5). The attestation says so explicitly.
 
 | # | Decision | Notes |
 |---|---|---|
-| D5 | Tenant SMTP / S3: disabled, or a platform relay with rate limits? | Leaning toward a relay. Either way both are Tier-2 grant kinds, already requested and attested but not enforced. |
 | D8 | Supported version window | `versions.txt` is maintained by hand today; no rule fixes how many minor lines are kept. |
 | D9a | Plan tiers | Only the platform-wide defaults exist. |
 | D10a | Automatic purge of retained tenant data | Nothing expires retained data today. |

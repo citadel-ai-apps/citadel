@@ -12,6 +12,11 @@
 #                the no-grant fallback
 #   SLUG_PLAIN   deploys test/fixtures/pkg-basic — the neighbour 09 scans for
 #
+# When an SMTP relay image is recorded for this architecture, a daemon started
+# here runs the relay (§9.7) against an upstream address nothing listens on, and
+# SLUG_EGRESS is granted one sender, so 16-smtp-relay checks a granted tenant
+# too. A reused daemon is taken as configured.
+#
 # A control plane already listening on $SOCK is reused and left running;
 # otherwise one is started for the run and stopped afterwards.
 #
@@ -38,6 +43,14 @@ CITADEL=bin/citadel
 KEEP=0
 [ "${1:-}" = "--keep" ] && KEEP=1
 
+# The relay's upstream: an address in the egress subnet nothing answers on. The
+# probes stop at MAIL FROM, so no message is ever handed to it.
+SMTP_SINK="${SMTP_SINK:-10.214.0.253}"
+SMTP_SENDER="${SMTP_SENDER:-noreply@netprobe.example.org}"
+case "$(uname -m)" in aarch64|arm64) ARCH=arm64 ;; *) ARCH=amd64 ;; esac
+SMTP_RELAY=0
+grep -Eq "[[:space:]]${ARCH}[[:space:]]" images/smtp-relay/digests.txt 2>/dev/null && SMTP_RELAY=1
+
 DAEMON_PID=""
 LOG=/tmp/netprobe-controlplaned.log
 CONF=/tmp/netprobe-config.json
@@ -56,13 +69,18 @@ command -v python3 >/dev/null || die "python3 is needed to build the package zip
 citadel() { "$CITADEL" --socket "$SOCK" --as "$OWNER" "$@"; }
 pack()  { python3 hack/pack.py "$1" "$WORK/$2.zip"; }
 
+smtp_conf() {
+    [ "$SMTP_RELAY" = 1 ] || return 0
+    printf ',\n  "smtp_relay": {"upstream_host": "%s", "upstream_port": 2587, "upstream_tls": "none", "upstream_allow_private": true}' "$SMTP_SINK"
+}
+
 start_daemon() {
     cat >"$CONF" <<EOF
 {
   "pb_root": "$PB_ROOT",
   "socket_path": "$SOCK",
   "apps_domain": "$APPS_DOMAIN",
-  "portal_addr": ""
+  "portal_addr": ""$(smtp_conf)
 }
 EOF
     "$DAEMON" --config "$CONF" --seed-digests images/pb-hardened/digests.txt >"$LOG" 2>&1 &
@@ -140,6 +158,23 @@ done
 [ "$ready" = 1 ] || die "the tenants did not come up with an egress address for $SLUG_EGRESS"
 note "$SLUG_EGRESS holds $(egress_ip "$SLUG_EGRESS") on the egress network"
 
+# One approved sender for 16-smtp-relay, when the relay runs. Requested over the
+# grants API like a tenant would, approved by the owner over the socket.
+if docker inspect citadel-smtp >/dev/null 2>&1; then
+    gid="$(curl -sS --unix-socket "$SOCK" -H "X-V2P-Principal: $OWNER" -H 'Content-Type: application/json' \
+        -X POST -d "{\"kind\":\"smtp_relay\",\"subject\":\"$SMTP_SENDER\",\"justification\":\"netprobe\"}" \
+        "http://controlplane/api/v1/tenants/$SLUG_EGRESS/grants" |
+        python3 -c 'import json,sys; print(json.load(sys.stdin)["grant"]["id"])' 2>/dev/null)"
+    if [ -n "$gid" ] && citadel grant approve "$gid" --justification "netprobe" --days 1 >/dev/null; then
+        sleep 12   # the rule, the relay config and the container recreate land on a tick
+        note "$SLUG_EGRESS may send as $SMTP_SENDER (grant $gid)"
+    else
+        note "could not grant $SMTP_SENDER to $SLUG_EGRESS; 16-smtp-relay checks the relay alone"
+    fi
+else
+    note "no SMTP relay running; 16-smtp-relay will skip (make relay-image to build one)"
+fi
+
 # ── the probes ───────────────────────────────────────────────────────────────
 # Each probe runs even after one fails — a partial picture of the network
 # posture is the least useful kind — and the failures are named again at the end
@@ -147,7 +182,8 @@ note "$SLUG_EGRESS holds $(egress_ip "$SLUG_EGRESS") on the egress network"
 failed=""
 for p in test/netprobe/[0-9]*.sh; do
     printf '\n=== %s ===\n' "$p"
-    SLUG="$SLUG_EGRESS" SLUG_A="$SLUG_EGRESS" SLUG_B="$SLUG_PLAIN" bash "$p" ||
+    SLUG="$SLUG_EGRESS" SLUG_A="$SLUG_EGRESS" SLUG_B="$SLUG_PLAIN" SMTP_SENDER="$SMTP_SENDER" \
+        APPS_DOMAIN="$APPS_DOMAIN" bash "$p" ||
         failed="$failed $p"
 done
 

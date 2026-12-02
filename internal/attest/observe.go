@@ -20,6 +20,12 @@ type Observed struct {
 	ProxyACL      string   `json:"proxy_acl_source"`
 	ProxyReadable bool     `json:"proxy_readable"`
 
+	// Senders is what the RUNNING mail relay admits for this tenant's
+	// address (§9.7). Read only while the relay is on; SMTPReadable false
+	// with the relay on means the question could not be asked.
+	Senders      []string `json:"smtp_senders,omitempty"`
+	SMTPReadable bool     `json:"smtp_readable"`
+
 	Networks      []string             `json:"networks"`
 	Rules         []netpolicy.Observed `json:"rules"`
 	RulesReadable bool                 `json:"rules_readable"`
@@ -71,6 +77,26 @@ func (s *Service) observe(ctx context.Context, t store.Tenant) Observed {
 		key := egressACLName(t.ID)
 		obs.Reachable = append(obs.Reachable, acls[key]...)
 		sort.Strings(obs.Reachable)
+	}
+
+	if s.smtp.Enabled() {
+
+		if live, err := s.smtp.LiveConfig(ctx); err != nil {
+
+			obs.ObserveErrors = append(obs.ObserveErrors, "smtp relay: "+err.Error())
+
+		} else {
+
+			obs.SMTPReadable = true
+			for _, row := range live.Tenants {
+
+				if row.TenantID == t.ID {
+
+					obs.Senders = append(obs.Senders, row.Senders...)
+				}
+			}
+			sort.Strings(obs.Senders)
+		}
 	}
 
 	if routes, err := s.proxy.RouteIDs(ctx); err != nil {

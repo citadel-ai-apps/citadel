@@ -13,6 +13,8 @@ import (
 	"github.com/citadel-ai-apps/citadel/internal/egressctl"
 	"github.com/citadel-ai-apps/citadel/internal/identity"
 	"github.com/citadel-ai-apps/citadel/internal/netpolicy"
+	"github.com/citadel-ai-apps/citadel/internal/pkgvalidate"
+	"github.com/citadel-ai-apps/citadel/internal/smtpctl"
 	"github.com/citadel-ai-apps/citadel/internal/store"
 )
 
@@ -30,12 +32,18 @@ import (
 // same code cannot disagree.
 func (r *Reconciler) egressBinding(ctx context.Context, t store.Tenant) (*netpolicy.EgressBinding, []store.Grant, error) {
 
-	grants, err := r.egressGrants(ctx, t, time.Now().UTC())
+	now := time.Now().UTC()
+	grants, err := r.egressGrants(ctx, t, now)
 	if err != nil {
 
 		return nil, nil, err
 	}
-	if len(grants) == 0 {
+	mail, err := r.smtpGrants(ctx, t, now)
+	if err != nil {
+
+		return nil, nil, err
+	}
+	if len(grants) == 0 && len(mail) == 0 {
 
 		return nil, nil, nil
 	}
@@ -51,21 +59,62 @@ func (r *Reconciler) egressBinding(ctx context.Context, t store.Tenant) (*netpol
 		return nil, nil, err
 	}
 
+	eg := &netpolicy.EgressBinding{
+		TenantIP: egressIP,
+		ProxyIP:  proxyIP,
+		Port:     r.cfg.EgressProxyPort,
+		// Sorted so a rule set that has not changed renders in the same order
+		// and the idempotent insert finds every rule already present.
+		GrantIDs: sortedIDs(grants),
+	}
+	if len(mail) > 0 {
+
+		relayIP, err := r.smtp.RelayIP()
+		if err != nil {
+
+			return nil, nil, err
+		}
+		eg.RelayIP, eg.RelayPort, eg.SMTPGrantIDs = relayIP, r.smtp.Port(), sortedIDs(mail)
+	}
+	return eg, append(grants, mail...), nil
+}
+
+func sortedIDs(grants []store.Grant) []string {
+
 	ids := make([]string, 0, len(grants))
 	for _, g := range grants {
 
 		ids = append(ids, g.ID)
 	}
-	// Sorted so a rule set that has not changed renders in the same order and
-	// the idempotent insert finds every rule already present.
 	sort.Strings(ids)
+	return ids
+}
 
-	return &netpolicy.EgressBinding{
-		TenantIP: egressIP,
-		ProxyIP:  proxyIP,
-		Port:     r.cfg.EgressProxyPort,
-		GrantIDs: ids,
-	}, grants, nil
+// smtpGrants is enforceableGrants for the mail relay (§9.7): nothing while the
+// relay is off or the tenant is quarantined, and only grants whose subject is
+// a sender. A grant recorded before gp-2 named a relay host rather than a
+// sender; it stays on the record and enforces nothing.
+func (r *Reconciler) smtpGrants(ctx context.Context, t store.Tenant, now time.Time) ([]store.Grant, error) {
+
+	if t.Quarantined || !r.smtp.Enabled() {
+
+		return nil, nil
+	}
+	grants, err := r.enforceableGrants(ctx, t.ID, store.GrantSMTPRelay, now)
+	if err != nil {
+
+		return nil, err
+	}
+	out := grants[:0]
+	for _, g := range grants {
+
+		if pkgvalidate.ValidateSMTPSender(g.Subject, pkgvalidate.HostPolicy{PlatformDomains: []string{r.cfg.AppsDomain}}) != nil {
+
+			continue
+		}
+		out = append(out, g)
+	}
+	return out, nil
 }
 
 // enforceableGrants is the ONE place that decides which grants are inputs to
@@ -356,7 +405,79 @@ func (r *Reconciler) egressPass(ctx context.Context) error {
 
 		r.log.Warn("could not rotate the egress proxy log", "err", err)
 	}
+	if err := r.smtpPass(ctx, tenants, now); err != nil {
+
+		return err
+	}
 	return r.collectDenials(ctx, byIP)
+}
+
+// smtpPass renders the relay's config from every tenant's active smtp_relay
+// grants and keeps the relay running on it (§9.7). Fleet-wide for the same
+// reason as the proxy allowlist: one render, one reload.
+func (r *Reconciler) smtpPass(ctx context.Context, tenants []store.Tenant, now time.Time) error {
+
+	if r.smtp == nil {
+
+		return nil
+	}
+	if !r.smtp.Enabled() {
+
+		// Turned off: no relay container may outlive the setting.
+		return r.smtp.Stop(ctx)
+	}
+	rows := make([]smtpctl.TenantSenders, 0)
+	for _, t := range tenants {
+
+		if t.DesiredState == store.DesiredDeleted || t.EgressIP == "" {
+
+			continue
+		}
+		grants, err := r.smtpGrants(ctx, t, now)
+		if err != nil {
+
+			return err
+		}
+		if len(grants) == 0 {
+
+			continue
+		}
+		row := smtpctl.TenantSenders{TenantID: t.ID, IP: t.EgressIP}
+		for _, g := range grants {
+
+			row.Senders = append(row.Senders, g.Subject)
+			row.GrantIDs = append(row.GrantIDs, g.ID)
+		}
+		rows = append(rows, row)
+	}
+
+	res, err := r.smtp.Ensure(ctx, rows)
+	if t := res.Tampered; t != nil {
+
+		r.log.Error("SECURITY: the smtp relay config was edited outside the control plane; "+
+			"regenerated from grants, the edited copy kept as evidence",
+			"found", t.FoundDigest, "expected", t.WantDigest, "evidence", t.EvidencePath)
+		r.drift.Record(Drift{
+			Kind:     DriftSMTPConfigTampered,
+			Detail:   fmt.Sprintf("relay config %s found, %s expected; evidence %s", t.FoundDigest, t.WantDigest, t.EvidencePath),
+			Repaired: true,
+			Security: true,
+		})
+		r.auditPlatform(ctx, auditlog.ActionSMTPConfigTampered, "smtp/"+t.FoundDigest,
+			map[string]any{"expected": t.WantDigest, "evidence": t.EvidencePath})
+	}
+	if err != nil {
+
+		r.drift.Record(Drift{Kind: DriftSMTPRelay, Detail: err.Error(), Security: true})
+		return err
+	}
+	r.drift.Clear(DriftSMTPRelay, "")
+	if res.Changed {
+
+		r.auditPlatform(ctx, auditlog.ActionSMTPConfigReloaded, "smtp/"+r.smtp.ConfigDigest(),
+			map[string]any{"tenants": len(rows)})
+	}
+	return nil
 }
 
 // collectDenials drains the proxy's access log into the aggregate.

@@ -35,6 +35,7 @@ import (
 	"github.com/citadel-ai-apps/citadel/internal/proxyctl"
 	"github.com/citadel-ai-apps/citadel/internal/reconcile"
 	"github.com/citadel-ai-apps/citadel/internal/release"
+	"github.com/citadel-ai-apps/citadel/internal/smtpctl"
 	"github.com/citadel-ai-apps/citadel/internal/store"
 )
 
@@ -141,6 +142,7 @@ func run() error {
 	netMgr := netpolicy.New(cfg, cli, log)
 	proxy := proxyctl.New(cfg, cli, log, usernsBase)
 	egress := egressctl.New(cfg, cli, log, usernsBase)
+	smtp := smtpctl.New(cfg, cli, log, usernsBase)
 	logs := logcollect.New(cfg, drv, log)
 	defer logs.Close()
 	// Health goes through the edge, never a tenant's bridge IP: the
@@ -160,13 +162,13 @@ func run() error {
 		return err
 	}
 	attestor := attest.New(attest.Options{
-		Config: cfg, DB: db, Net: netMgr, Egress: egress, Proxy: proxy,
+		Config: cfg, DB: db, Net: netMgr, Egress: egress, SMTP: smtp, Proxy: proxy,
 		Docker: cli, Signer: signer, Audit: audit, Log: log,
 	})
 
 	rec := reconcile.New(reconcile.Options{
 		Config: cfg, DB: db, FS: fs, Driver: drv, Backup: bkp, NetPolicy: netMgr,
-		Proxy: proxy, Egress: egress, Logs: logs, Health: hc, Audit: audit, Log: log,
+		Proxy: proxy, Egress: egress, SMTP: smtp, Logs: logs, Health: hc, Audit: audit, Log: log,
 		UsernsBase: usernsBase, Attest: attestor, Signer: signer,
 	})
 

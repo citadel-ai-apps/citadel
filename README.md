@@ -380,6 +380,46 @@ including arm64, because nested virtualisation is not required.
 See [docs/design.md §16](docs/design.md#16-what-is-next) for what comes next,
 and §12 for when to quarantine versus force-upgrade.
 
+### Outbound mail (optional)
+
+Tenants send mail only through the platform relay, which signs in to a single
+upstream SMTP service on their behalf ([design §9.7](docs/design.md#97-smtp-relay-d5)).
+To turn it on, build the relay image (`make relay-image`), then add an
+`smtp_relay` block to the config:
+
+```json
+"smtp_relay": {
+  "upstream_host": "smtp.example.com",
+  "upstream_port": 587,
+  "upstream_tls": "starttls",
+  "upstream_username": "relay@example.com"
+}
+```
+
+Put the upstream password in `<pb_root>/control/smtp-upstream.secret`, or at the
+path in `upstream_password_file`. The file holds the password and nothing else, and
+a trailing newline is stripped. The control plane refuses the file unless only its
+owner can read it:
+
+```bash
+printf '%s' "$SMTP_PASSWORD" >| /srv/citadel/control/smtp-upstream.secret  # default pb_root
+chmod 600 /srv/citadel/control/smtp-upstream.secret
+```
+
+- `upstream_tls` is `starttls` (usually port 587) or `implicit` (usually 465). STARTTLS
+  is required, not opportunistic. `none` is accepted only for test sinks.
+- `upstream_host` is a hostname or a public address, not a URL. Private,
+  loopback and CGNAT addresses are refused.
+- Limits are optional. The defaults are `recipients_per_hour` 100,
+  `max_recipients` 50 per message, `max_message_bytes` 10 MiB and
+  `max_conns_per_tenant` 4. Tenants dial `listen_port` (2525).
+- Leave `upstream_host` unset and the relay stays off. `smtp_relay` grants are
+  then recorded but not enforced.
+
+A tenant needs an approved `smtp_relay` grant for each sender address. It then
+points PocketBase's Mail settings at `CITADEL_SMTP_HOST`:`CITADEL_SMTP_PORT`,
+with no username and TLS off.
+
 ---
 
 ## Documentation

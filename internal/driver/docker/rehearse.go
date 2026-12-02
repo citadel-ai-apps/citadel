@@ -22,8 +22,11 @@ const ProbePlanMount = "/plan.json"
 const RehearsalPrefix = "pb-rh-"
 
 // proxyEnvVars are stripped from every tenant spec before it becomes a
-// rehearsal spec — see Rehearse.
-var proxyEnvVars = []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"}
+// rehearsal spec — see Rehearse. The relay's address is among them: a
+// rehearsal must not be told a mail relay exists (§12, §9.7). Spelled out
+// rather than imported from smtpctl so the driver keeps no platform deps.
+var proxyEnvVars = []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+	"CITADEL_SMTP_HOST", "CITADEL_SMTP_PORT"}
 
 // Rehearse boots targetImage against dataCopy on the spec's network.
 //

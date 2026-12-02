@@ -34,7 +34,9 @@ import (
 	"github.com/citadel-ai-apps/citadel/internal/egressctl"
 	"github.com/citadel-ai-apps/citadel/internal/identity"
 	"github.com/citadel-ai-apps/citadel/internal/netpolicy"
+	"github.com/citadel-ai-apps/citadel/internal/pkgvalidate"
 	"github.com/citadel-ai-apps/citadel/internal/proxyctl"
+	"github.com/citadel-ai-apps/citadel/internal/smtpctl"
 	"github.com/citadel-ai-apps/citadel/internal/store"
 )
 
@@ -50,6 +52,7 @@ type Service struct {
 	db     *store.DB
 	net    *netpolicy.Manager
 	egress *egressctl.Controller
+	smtp   *smtpctl.Controller
 	proxy  *proxyctl.Controller
 	docker client.APIClient
 	signer Signer
@@ -63,6 +66,7 @@ type Options struct {
 	DB     *store.DB
 	Net    *netpolicy.Manager
 	Egress *egressctl.Controller
+	SMTP   *smtpctl.Controller
 	Proxy  *proxyctl.Controller
 	Docker client.APIClient
 	Signer Signer
@@ -74,7 +78,7 @@ type Options struct {
 func New(o Options) *Service {
 
 	return &Service{
-		cfg: o.Config, db: o.DB, net: o.Net, egress: o.Egress, proxy: o.Proxy,
+		cfg: o.Config, db: o.DB, net: o.Net, egress: o.Egress, smtp: o.SMTP, proxy: o.Proxy,
 		docker: o.Docker, signer: o.Signer, audit: o.Audit, log: o.Log,
 	}
 }
@@ -122,11 +126,27 @@ type Granted struct {
 // enforcible reports whether this platform has any machinery that could put a
 // grant of this kind into effect.
 //
-// Only egress_host does today. The others are recorded, decided, expiring and
-// attributable — but nothing generates a relay ACL or a scoped credential from
-// them yet (D5). Saying so in the report is the honest answer: a grant the
-// platform cannot enforce must not read as one it forgot to.
-func enforcible(kind string) bool { return kind == store.GrantEgressHost }
+// egress_host always, through the proxy; smtp_relay while the mail relay is on
+// (§9.7). The others are recorded, decided, expiring and attributable — but
+// nothing generates a scoped credential or a route from them yet. Saying so in
+// the report is the honest answer: a grant the platform cannot enforce must not
+// read as one it forgot to.
+func enforcible(g store.Grant, exp expectation) bool {
+
+	switch g.Kind {
+
+	case store.GrantEgressHost:
+		return true
+	case store.GrantSMTPRelay:
+		// Only while the relay is on, and only for a subject that is a sender:
+		// a grant recorded before gp-2 named a relay host, which nothing can
+		// put into effect.
+		return exp.SMTPEnabled && pkgvalidate.ValidateSMTPSender(g.Subject,
+			pkgvalidate.HostPolicy{PlatformDomains: exp.PlatformDomains}) == nil
+	default:
+		return false
+	}
+}
 
 // Generate builds, signs and stores one tenant's attestation.
 func (s *Service) Generate(ctx context.Context, tenantID string) (Report, error) {
@@ -156,10 +176,12 @@ func (s *Service) Generate(ctx context.Context, tenantID string) (Report, error)
 		PublicKey:   s.signer.PublicKey(),
 	}
 	rep.Grants, rep.Findings, rep.Outcome = diff(grants, lapsed, obs, expectation{
-		TenantID:      t.ID,
-		Network:       t.NetworkName,
-		EgressNetwork: s.cfg.EgressNetwork,
-		Mounts:        map[string]string{dockerdrv.DataMount: "rw", dockerdrv.AppMount: "ro"},
+		TenantID:        t.ID,
+		Network:         t.NetworkName,
+		EgressNetwork:   s.cfg.EgressNetwork,
+		Mounts:          map[string]string{dockerdrv.DataMount: "rw", dockerdrv.AppMount: "ro"},
+		SMTPEnabled:     s.smtp.Enabled(),
+		PlatformDomains: []string{s.cfg.AppsDomain},
 	})
 
 	body, err := json.Marshal(rep)

@@ -91,6 +91,7 @@ func (s *Server) routes() {
 	tenants.HandleFunc("/{id}/upgrade", s.listUpgrades).Methods(http.MethodGet)
 	tenants.HandleFunc("/{id}/upgrade/{jobid}", s.upgradeJob).Methods(http.MethodGet)
 	tenants.HandleFunc("/{id}/egress", s.tenantEgress).Methods(http.MethodGet)
+	tenants.HandleFunc("/{id}/smtp", s.tenantSMTP).Methods(http.MethodGet)
 	tenants.HandleFunc("/{id}/grants", s.listGrants).Methods(http.MethodGet)
 	tenants.HandleFunc("/{id}/grants", s.requestGrant).Methods(http.MethodPost)
 	tenants.HandleFunc("/{id}/grants/{gid}", s.revokeGrant).Methods(http.MethodDelete)

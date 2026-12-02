@@ -56,10 +56,29 @@ func TestClassifyPlacesEachRequestInItsTier(t *testing.T) {
 			mentions: "re-granting it needs a human",
 		},
 		{
-			name:     "smtp relay needs a human",
-			req:      grantpolicy.Request{Kind: store.GrantSMTPRelay, Subject: "smtp.example.com"},
+			name:     "an smtp sender needs a human",
+			req:      grantpolicy.Request{Kind: store.GrantSMTPRelay, Subject: "noreply@acme.com"},
 			wantTier: grantpolicy.TierHuman,
 			mentions: "Tier 2",
+		},
+		{
+			name:     "a whole sender domain needs a human",
+			req:      grantpolicy.Request{Kind: store.GrantSMTPRelay, Subject: "@acme.com"},
+			wantTier: grantpolicy.TierHuman,
+			mentions: "@acme.com",
+		},
+		{
+			name:     "an smtp subject that is not a sender is never grantable",
+			req:      grantpolicy.Request{Kind: store.GrantSMTPRelay, Subject: "smtp.example.com"},
+			wantTier: grantpolicy.TierDenied,
+			mentions: "smtp.example.com",
+		},
+		{
+			name:     "a sender on a platform domain is never grantable",
+			req:      grantpolicy.Request{Kind: store.GrantSMTPRelay, Subject: "admin@apps.localhost"},
+			tc:       grantpolicy.TenantContext{PlatformDomains: platform},
+			wantTier: grantpolicy.TierDenied,
+			mentions: "platform domain",
 		},
 		{
 			name:     "operator data access is break-glass",

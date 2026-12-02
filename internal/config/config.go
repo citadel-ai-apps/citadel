@@ -91,6 +91,10 @@ type Config struct {
 	// ssl_bump support.
 	EgressSNIEnforce bool `json:"egress_sni_enforce"`
 
+	// SMTPRelay is the platform's outbound mail relay (§9.7). Off unless
+	// smtp_relay.upstream_host is set.
+	SMTPRelay SMTPRelay `json:"smtp_relay"`
+
 	// Host-side log collection (§15).
 	LogMaxBytes int64 `json:"log_max_bytes"`
 	LogKeep     int   `json:"log_keep"`
@@ -295,6 +299,7 @@ func Default() Config {
 		EgressDigestsFile: "images/egress-proxy/digests.txt",
 		EgressProxyPort:   3128,
 		EgressSNIEnforce:  true,
+		SMTPRelay:         defaultSMTPRelay(),
 
 		LogMaxBytes: 16 << 20,
 		LogKeep:     5,
@@ -367,6 +372,12 @@ func Load(path string) (Config, error) {
 	if err := cfg.resolveImages(); err != nil {
 
 		return Config{}, err
+	}
+	cfg.resolveSMTPImage()
+	if cfg.SMTPRelay.UpstreamAllowPrivate {
+
+		cfg.Warnings = append(cfg.Warnings, "smtp_relay.upstream_allow_private is set: "+
+			"the relay may forward to a private address or in plaintext; this is for test sinks only")
 	}
 	return cfg, cfg.Validate()
 }
@@ -537,6 +548,10 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.validateEgress(pool); err != nil {
+
+		return err
+	}
+	if err := c.validateSMTPRelay(); err != nil {
 
 		return err
 	}

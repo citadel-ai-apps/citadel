@@ -142,3 +142,38 @@ func TestPortalGrantChangesWaitOutAFreeze(t *testing.T) {
 		t.Errorf("re-affirm after the freeze lifted: %d unaffirmed, want 0", n)
 	}
 }
+
+// The portal's sender form files a Tier-2 smtp_relay request through the same
+// path as the API, refuses a subject that is not a sender, and does not queue a
+// duplicate of a live request.
+func TestPortalRequestsASenderForAHuman(t *testing.T) {
+
+	f := newAdminFixture(t)
+	ctx := context.Background()
+
+	postAs(f, "person:owner", "/t/demo/smtp-senders", url.Values{
+		"sender": {"NoReply@Acme.com"}, "reason": {"password resets"}, "tab": {"access"},
+	}, true)
+	grants, err := store.ListGrants(ctx, f.db.Reader(), store.GrantFilter{TenantID: "demo", Kind: store.GrantSMTPRelay})
+	if err != nil || len(grants) != 1 {
+
+		t.Fatalf("grants = %v (%v), want one", grants, err)
+	}
+	g := grants[0]
+	if g.Subject != "noreply@acme.com" || g.Tier != grantpolicy.TierHuman || g.Decision != store.DecisionPending {
+
+		t.Fatalf("grant = %+v, want a pending Tier-2 request for noreply@acme.com", g)
+	}
+
+	postAs(f, "person:owner", "/t/demo/smtp-senders", url.Values{
+		"sender": {"noreply@acme.com"}, "reason": {"again"}, "tab": {"access"},
+	}, true)
+	postAs(f, "person:owner", "/t/demo/smtp-senders", url.Values{
+		"sender": {"smtp.acme.com"}, "reason": {"a host, not a sender"}, "tab": {"access"},
+	}, true)
+	grants, _ = store.ListGrants(ctx, f.db.Reader(), store.GrantFilter{TenantID: "demo", Kind: store.GrantSMTPRelay})
+	if len(grants) != 1 {
+
+		t.Fatalf("grants = %v, want the duplicate and the non-sender refused", grants)
+	}
+}
