@@ -21,7 +21,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$REPO_ROOT" || exit
 
 SLUG="${SLUG:-demo}"
-PB_VERSION="${PB_VERSION:-0.42.3}"
+PB_VERSION="${PB_VERSION:-0.43.1}"
 OWNER="${OWNER:-person:acceptance-cp}"
 PB_ROOT="${PB_ROOT:-/srv/citadel}"
 STATE_DB="$PB_ROOT/control/state.db"
@@ -153,7 +153,7 @@ check "tagged INPUT drop for br-t-+ is present" \
 
 DU="$(iptables -L DOCKER-USER -n -v --line-numbers)"
 FIRST="$(echo "$DU" | awk 'NR>2 {print $4; exit}')"
-if [ "$FIRST" = "ACCEPT" ] && echo "$DU" | grep -q "v2p platform conntrack"; then
+if [ "$FIRST" = "ACCEPT" ] && grep -q "v2p platform conntrack" <<<"$DU"; then
     ok "DOCKER-USER rule 1 is the conntrack accept"
 else
     bad "DOCKER-USER rule 1 is not the conntrack accept; reply traffic would be dropped"
@@ -193,7 +193,7 @@ ip netns del v2p-ingress
 ip link del v2p-ing-h 2>/dev/null || true
 
 PORTS="$(docker inspect -f '{{json .HostConfig.PortBindings}}{{json .NetworkSettings.Ports}}' "pb-$SLUG")"
-if echo "$PORTS" | grep -q HostPort; then
+if grep -q HostPort <<<"$PORTS"; then
     bad "the tenant container publishes a port: $PORTS"
 else
     ok "no published ports on the tenant container"
@@ -297,7 +297,7 @@ start_daemon
     --disk-mib 256 >/dev/null 2>&1 & sleep 3; kill_daemon ) || true
 start_daemon
 sleep 25
-if sqlite3 "$STATE_DB" "SELECT id FROM tenant" | grep -qx mid; then
+if sqlite3 "$STATE_DB" "SELECT id FROM tenant" | grep -x mid >/dev/null; then
     check "the interrupted tenant converged to healthy on a later tick" bash -c \
         "'$CITADEL' --socket '$SOCK' --json tenant status mid | grep -q '\"observed_state\": *\"healthy\"'"
     check "its provisioning event exists with a real actor" bash -c \
@@ -329,7 +329,7 @@ for stmt_name in UPDATE DELETE; do
         DELETE) stmt="DELETE FROM audit_event WHERE seq=1" ;;
     esac
     out="$(sqlite3 "$STATE_DB" "$stmt" 2>&1 || true)"
-    if printf '%s' "$out" | grep -q 'append-only'; then
+    if grep -q 'append-only' <<<"$out"; then
         ok "$stmt_name on audit_event is refused by the database"
     else
         bad "$stmt_name on audit_event was not refused: $out"

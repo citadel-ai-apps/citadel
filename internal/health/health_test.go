@@ -77,7 +77,7 @@ func TestProbeKeyOnlyOnPlatformProbes(t *testing.T) {
 
 		t.Fatal(err)
 	}
-	if err := c.DataPlane(ctx, "demo.apps.localhost", "0.42.3", "signed"); err != nil {
+	if err := c.DataPlane(ctx, "demo.apps.localhost", "0.43.1", "signed"); err != nil {
 
 		t.Fatal(err)
 	}

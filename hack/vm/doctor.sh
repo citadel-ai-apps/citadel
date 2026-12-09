@@ -42,7 +42,7 @@ while read -r pid uuid; do
 done < <(utm_qemu_for_bundle "$VM_NAME")
 
 leftover=0
-if [ -n "$REAL" ] && ! utm_registry_for_bundle "$VM_NAME" | grep -qx "$REAL"; then
+if [ -n "$REAL" ] && ! utm_registry_for_bundle "$VM_NAME" | grep -x "$REAL" >/dev/null; then
     leftover=1
 fi
 

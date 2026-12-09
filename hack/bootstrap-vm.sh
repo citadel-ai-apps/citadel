@@ -20,7 +20,7 @@ log() { printf '%s %s\n' "[$(date +%H:%M:%S)]" "$*"; }
 command -v docker >/dev/null || die "docker not found"
 command -v python3 >/dev/null || die "python3 is needed to edit daemon.json safely"
 
-if docker info --format '{{json .SecurityOptions}}' | grep -q userns; then
+if docker info --format '{{json .SecurityOptions}}' | grep userns >/dev/null; then
     log "userns-remap is already enabled"
 else
     log "enabling userns-remap in $DAEMON_JSON (this re-pulls the image store)"
@@ -48,7 +48,7 @@ PY
         docker info >/dev/null 2>&1 && break
         sleep 1
     done
-    docker info --format '{{json .SecurityOptions}}' | grep -q userns || \
+    docker info --format '{{json .SecurityOptions}}' | grep userns >/dev/null || \
         die "docker restarted but userns-remap is not active"
 fi
 
@@ -121,7 +121,7 @@ while read -r ver; do
     log "  ok $ver h$REV $ARCH_NAME"
 done < <(grep -Ev '^\s*(#|$)' "$REPO_ROOT/images/pb-hardened/versions.txt")
 
-docker info --format 'runtimes: {{json .Runtimes}}' | grep -q runsc || \
+docker info --format 'runtimes: {{json .Runtimes}}' | grep runsc >/dev/null || \
     die "runsc is not registered as a Docker runtime (D2)"
 
 log "host is ready for the control plane"

@@ -117,7 +117,7 @@ func TestSameSecondRowsSortByInsertionOrder(t *testing.T) {
 		for _, id := range []string{"bk-ffff", "bk-0000"} {
 
 			b := store.Backup{ID: id, TenantID: tn.ID, Kind: store.BackupPreDeploy,
-				Path: "/srv/citadel/backups/demo/pre_deploy/" + id + ".img.zst", PBVersion: "0.42.3", CreatedAt: at}
+				Path: "/srv/citadel/backups/demo/pre_deploy/" + id + ".img.zst", PBVersion: "0.43.1", CreatedAt: at}
 			if err := store.InsertBackup(ctx, tx, b); err != nil {
 
 				return err

@@ -25,7 +25,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$REPO_ROOT" || exit
 
 SLUG="${SLUG:-demo}"
-PB_VERSION="${PB_VERSION:-0.42.3}"
+PB_VERSION="${PB_VERSION:-0.43.1}"
 OWNER="${OWNER:-person:acceptance-egress}"
 PB_ROOT="${PB_ROOT:-/srv/citadel}"
 STATE_DB="$PB_ROOT/control/state.db"
@@ -115,11 +115,11 @@ pack() { python3 hack/pack.py "$1" "$WORK/$2.zip"; }
 edge()     { curl -sS --max-time 60 -H "Host: $SLUG.$APPS_DOMAIN" "$EDGE/$1"; }
 edge_code() { curl -sS -o /dev/null -w '%{http_code}' --max-time 60 \
                 -H "Host: $SLUG.$APPS_DOMAIN" "$EDGE/$1"; }
-edge_has() { edge "$1" | grep -q "$2"; }
+edge_has() { edge "$1" | grep "$2" >/dev/null; }
 # A function, not `bash -c "... $(edge_code ...)"`: check runs its argv
 # directly and a new bash would not inherit these.
 edge_code_is()  { [ "$(edge_code "$1")" = "$2" ]; }
-json_has() { printf '%s' "$1" | grep -q "$2"; }
+json_has() { grep -q "$2" <<<"$1"; }
 # json_field <json> <object> <bool-key> — true when the field is true.
 # A grep for '"allowed":{"reached":true' would depend on key ORDER, which Go's
 # map marshalling does not promise.
@@ -129,7 +129,7 @@ json_field() {
       "$2" "$3"
 }
 conf_has() { grep -q "$1" "$SQUID_CONF"; }
-chain_has() { iptables -L DOCKER-USER -n | grep -q "$1"; }
+chain_has() { iptables -L DOCKER-USER -n | grep "$1" >/dev/null; }
 
 grant_id_for() {
     sqlite3 "$STATE_DB" \
@@ -404,7 +404,7 @@ log "11. per-tenant rate limits at the edge"
 # it publishes the route with the limits, and records rate_limit drift when the
 # edge rejects them. Reading that answer also tests the reporting path, and it
 # needs no exec into a platform container (the control plane never execs into a platform container).
-if citadel fleet | grep -q rate_limit; then
+if citadel fleet | grep rate_limit >/dev/null; then
     RL_AVAILABLE=0
 else
     RL_AVAILABLE=1

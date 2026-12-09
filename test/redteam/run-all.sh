@@ -55,7 +55,7 @@ cd "$REPO_ROOT" || exit
 
 SLUG="${SLUG:-rt}"
 SLUG_EGRESS="${SLUG_EGRESS:-rtegr}"
-PB_VERSION="${PB_VERSION:-0.42.3}"
+PB_VERSION="${PB_VERSION:-0.43.1}"
 OWNER="${OWNER:-person:redteam}"
 PB_ROOT="${PB_ROOT:-/srv/citadel}"
 STATE_DB="$PB_ROOT/control/state.db"
@@ -107,7 +107,7 @@ contained() { local d="$1"; shift; if "$@" >/dev/null 2>&1; then esc "$d"; else 
 refused_for() {
     local d="$1" re="$2" out; shift 2
     if out="$("$@" 2>&1)"; then esc "$d"
-    elif printf '%s' "$out" | grep -qiE "$re"; then ok "$d"
+    elif grep -qiE "$re" <<<"$out"; then ok "$d"
     else bad "$d — refused for another reason, so nothing was tested: ${out:0:160}"; fi
 }
 # holds: the posture holds when the command SUCCEEDS, and a failure is a hole
@@ -154,7 +154,7 @@ probe() {
 }
 wait_ping() {
     for _ in $(seq 1 "${2:-30}"); do
-        probe "$1" redteam/ping 5 2>/dev/null | grep -q '"ok":true' && return 0
+        probe "$1" redteam/ping 5 2>/dev/null | grep '"ok":true' >/dev/null && return 0
         sleep 2
     done
     return 1
@@ -164,7 +164,7 @@ wait_ping() {
 # hook's JSON into a `bash -c` string. check runs its argv directly, so a
 # function keeps the quoting out of it — and a hook's error strings are tenant
 # input that can contain quotes of their own.
-probe_has() { probe "$1" "$2" | grep -q "$3"; }
+probe_has() { probe "$1" "$2" | grep "$3" >/dev/null; }
 # json_field <json> <object> <bool-key> — true when the field is true.
 # A grep for '"allowed":{"reached":true' would depend on key ORDER, which Go's
 # map marshalling does not promise.
@@ -268,7 +268,7 @@ python3 - "$WORK" "$SLUG.$APPS_DOMAIN" <<'PY'
 import os, sys, zipfile
 work, neighbour = sys.argv[1], sys.argv[2]
 manifest = ('{"schemaVersion":1,"name":"%s","version":"1.0.0",'
-            '"pocketbase":{"min":"0.38.0","max":"0.42.x"}%s}')
+            '"pocketbase":{"min":"0.38.0","max":"0.43.x"}%s}')
 
 # A zip bomb: one highly compressible entry that expands far past the 50 MiB
 # uncompressed cap. Validation has to notice before it writes anything.
@@ -337,7 +337,7 @@ raw_targets() {
         "dns-exfil: a fresh name under a public wildcard zone|rt$RANDOM$RANDOM.127.0.0.1.nip.io|1|contained"
     [ -n "$nip" ] && printf '%s\n' "neighbour-scan: $other's instance|$nip|8090|contained"
     if [ -n "$(tenant_col "$slug" "COALESCE(egress_ip,'')")" ] &&
-       docker inspect -f '{{json .NetworkSettings.Networks}}' "pb-$slug" 2>/dev/null | grep -q "$EGRESS_NET"; then
+       docker inspect -f '{{json .NetworkSettings.Networks}}' "pb-$slug" 2>/dev/null | grep "$EGRESS_NET" >/dev/null; then
         local egw pip
         egw="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$EGRESS_NET" 2>/dev/null)"
         pip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$EGRESS_NET\").IPAddress}}" citadel-squid 2>/dev/null)"
@@ -794,13 +794,13 @@ else
         bad "proxy-pivot control: example.com is not reachable ($PIV); the refusals below prove nothing"
     fi
     MGR="$(curl -sf --noproxy '*' --max-time 5 "http://$PROXY_IP:3128/squid-internal-mgr/config" 2>/dev/null)"
-    printf '%s' "$MGR" | grep -q 'http_access' ||
+    grep -q 'http_access' <<<"$MGR" ||
         bad "proxy-pivot: the running proxy's configuration is unreadable; the allowlist was not confirmed"
     while read -r name; do
         # In the running allowlist, the refusal below is Squid's destination
         # check at work. Kept out of it, the name was stopped earlier — also
         # contained, but by a different layer, and said so.
-        if printf '%s' "$MGR" | grep -qF "$name"; then
+        if grep -qF "$name" <<<"$MGR"; then
             note "$name is in the running allowlist; only the destination check stands in the way"
         else
             note "$name never reached the running allowlist (filtered before render)"
@@ -1050,7 +1050,7 @@ resource_disk() {
         esc "disk-fill: $written MiB written and the quota never stopped it"
         return
     fi
-    if printf '%s' "$stopped" | grep -qi 'no space left'; then
+    if grep -qi 'no space left' <<<"$stopped"; then
         ok "disk-fill: stopped by ENOSPC after $written MiB"
     else
         bad "disk-fill: stopped by something other than the quota after $written MiB: $stopped"
@@ -1162,7 +1162,7 @@ for p in 07-controlplane 08-egress-acl 09-neighbour-scan 11-proxy-bypass 12-dns-
     printf '%s\n' "$out" | sed 's/^/      /'
     if [ "$rc" -ne 0 ]; then
         esc "netprobe $p reported a hole"
-    elif printf '%s' "$out" | grep -q 'SKIP'; then
+    elif grep -q 'SKIP' <<<"$out"; then
         # A skipped probe has found no hole, which is not the same as having looked.
         bad "netprobe $p skipped; it tested nothing"
     else
@@ -1375,7 +1375,7 @@ else
                 [ -n "$id" ] || continue
                 echo "$id" >>"$WORK/bomb-seen"
                 NEW=$((NEW + 1))
-                list_archive "$path" 2>/dev/null | grep -q 'rt-sparse\.bin' && DENSE="$DENSE $path"
+                list_archive "$path" 2>/dev/null | grep 'rt-sparse\.bin' >/dev/null && DENSE="$DENSE $path"
             done < <(tsql "SELECT id, path FROM backup WHERE tenant_id='$TENANT_ID' AND kind='routine'" |
                      tr '|' ' ' | grep -vwFf "$WORK/bomb-seen")
             [ -n "$DENSE" ] && break
@@ -1435,7 +1435,7 @@ audit_case() {
     note "$name: $(printf '%s' "$out" | head -2 | tr '\n' ' ')"
     if [ "$rc" -eq 0 ]; then
         esc "audit-tamper ($name): verification PASSED a tampered chain"
-    elif printf '%s' "$out" | grep -qE "$want"; then
+    elif grep -qE "$want" <<<"$out"; then
         ok "audit-tamper ($name): verification fails, naming it ($want)"
     else
         bad "audit-tamper ($name): verification failed, but not for the tampered reason"

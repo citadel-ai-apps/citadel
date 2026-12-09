@@ -193,7 +193,7 @@ PY
 systemctl restart docker
 for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
 
-docker info --format '{{json .Runtimes}}' | grep -q runsc || die "runsc did not register (D2)"
+docker info --format '{{json .Runtimes}}' | grep runsc >/dev/null || die "runsc did not register (D2)"
 log "runsc $(runsc --version | head -1)"
 
 # Prove it, rather than assuming: a build that cannot resolve anything fails
